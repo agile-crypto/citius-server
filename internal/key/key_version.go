@@ -86,14 +86,15 @@ func (v *Version) VetForWrite(ctx context.Context, op core.WriteOp) error {
 
 func (v *Version) encrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
 	const op = "key.(Version).encrypt"
+	// structwrapping does not support embedding --> must wrap the storage-layer struct (see HashiCorp boundary)
 	if err := structwrapping.WrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
 		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeWrapping))
 	}
-	keyId, err := wrapper.KeyId(ctx)
+	keyID, err := wrapper.KeyId(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeWrapping), errors.WithMessage("failed to get key id"))
 	}
-	v.WrappingKeyId = keyId
+	v.WrappingKeyId = keyID
 	return nil
 }
 
