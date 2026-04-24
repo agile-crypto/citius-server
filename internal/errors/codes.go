@@ -7,20 +7,23 @@ import "google.golang.org/grpc/codes"
 type Code int
 
 const (
-	CodeInternal           Code = iota // 0 — unexpected internal error
-	CodeInvalidArgument                // 1 — caller provided invalid input
-	CodeNotFound                       // 2 — generic not-found (use specific variants below)
-	CodeKeyNotFound                    // 3
-	CodePolicyNotFound                 // 4
-	CodeTemplateNotFound               // 5
-	CodeProviderNotFound               // 6
-	CodePolicyViolation                // 7 — operation denied by policy
-	CodeAlreadyExists                  // 8 — resource already exists
-	CodeNotImplemented                 // 9 — stub / future feature
-	CodeUnauthenticated                // 10 — missing / invalid credentials
-	CodeUnavailable                    // 11 — provider temporarily unavailable
-	CodeDataLoss                       // 12 — data corruption detected
-	CodeFailedPrecondition             // 13 — lifecycle / state precondition not met
+	CodeUnknown            Code = iota // 0 — unknown error (use specific codes below)
+	CodeInternal           Code = iota // 1 — unexpected internal error
+	CodeInvalidArgument                // 2 — caller provided invalid input
+	CodeNotFound                       // 3 — generic not-found (use specific variants below)
+	CodeKeyNotFound                    // 4
+	CodePolicyNotFound                 // 5
+	CodeTemplateNotFound               // 6
+	CodeProviderNotFound               // 7
+	CodePolicyViolation                // 8 — operation denied by policy
+	CodeAlreadyExists                  // 9 — resource already exists
+	CodeNotImplemented                 // 10 — stub / future feature
+	CodeUnauthenticated                // 11 — missing / invalid credentials
+	CodeUnavailable                    // 12 — provider temporarily unavailable
+	CodeDataLoss                       // 13 — data corruption detected
+	CodeFailedPrecondition             // 14 — lifecycle / state precondition not met
+	CodeWrapping                       // 15 — error during object wrapping (encryption)
+	CodeUnwrapping                     // 16 — error during object unwrapping (decryption)
 )
 
 // GRPCCode maps an core Code to the nearest gRPC status code.

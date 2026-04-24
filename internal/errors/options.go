@@ -6,19 +6,13 @@ type Option func(*options)
 
 type options struct {
 	withMessage string
+	withCode    Code
 }
 
-func getOpts(opts []Option) *options {
-	o := getDefaultOptions()
-	for _, opt := range opts {
-		opt(o)
-	}
-	return o
-}
-
-func getDefaultOptions() *options {
-	return &options{
+func getDefaultOptions() options {
+	return options{
 		withMessage: "",
+		withCode:    CodeUnknown,
 	}
 }
 
@@ -29,5 +23,22 @@ func WithMessage(msg string, msgArgs ...any) Option {
 		} else {
 			opts.withMessage = msg
 		}
+	}
+}
+
+// getOpts - iterate the inbound Options and return a struct
+func getOpts(opt ...Option) options {
+	opts := getDefaultOptions()
+	for _, o := range opt {
+		if o != nil {
+			o(&opts)
+		}
+	}
+	return opts
+}
+
+func WithCode(code Code) Option {
+	return func(o *options) {
+		o.withCode = code
 	}
 }
