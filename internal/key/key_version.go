@@ -8,6 +8,8 @@ import (
 	storepb "github.com/agile-crypto/citius-server/gen/go/server/store"
 	"github.com/agile-crypto/citius-server/internal/core"
 	"github.com/agile-crypto/citius-server/internal/errors"
+	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
+	"github.com/hashicorp/go-kms-wrapping/v2/extras/structwrapping"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -67,7 +69,7 @@ func (v *Version) Clone() *Version {
 
 // VetForWrite validates the KeyVersion for the given storage operation.
 func (v *Version) VetForWrite(ctx context.Context, op core.WriteOp) error {
-	const opVet errors.Op = "key.(KeyVersion).VetForWrite"
+	const opVet errors.Op = "key.(Version).VetForWrite"
 	if op == core.OpCreate {
 		if v.GetPublicId() == "" {
 			return errors.New(ctx, opVet, errors.CodeInvalidArgument, "version_id is required")
@@ -78,6 +80,27 @@ func (v *Version) VetForWrite(ctx context.Context, op core.WriteOp) error {
 		if v.GetProviderId() == "" {
 			return errors.New(ctx, opVet, errors.CodeInvalidArgument, "provider_id is required")
 		}
+	}
+	return nil
+}
+
+func (v *Version) encrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
+	const op = "key.(Version).encrypt"
+	if err := structwrapping.WrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeWrapping))
+	}
+	keyId, err := wrapper.KeyId(ctx)
+	if err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeWrapping), errors.WithMessage("failed to get key id"))
+	}
+	v.WrappingKeyId = keyId
+	return nil
+}
+
+func (v *Version) decrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
+	const op = "key.(Version).decrypt"
+	if err := structwrapping.UnwrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnwrapping))
 	}
 	return nil
 }
