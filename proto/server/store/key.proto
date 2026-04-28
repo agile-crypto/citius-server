@@ -79,10 +79,7 @@ message Key {
   uint32 current_version = 9 [(buf.validate.field).uint32.gte = 1];
   // Labels associated with the key
   map<string, string> labels = 10;
-<<<<<<< HEAD:proto/server/store/key.proto
   caas.crypto.v1.KeyLifecycleState state = 11;
-=======
-  KeyStatus status = 11;
 }
 
 message RootKey {
@@ -129,5 +126,4 @@ message RootKeyVersion {
   // Lifecycle state of the root key version
   // @gotags: gorm:"not_null"
   KeyStatus status = 14;
->>>>>>> 0c4123f (wrapping based on providerId):proto/store/key.proto
 }

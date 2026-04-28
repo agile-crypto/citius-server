@@ -86,12 +86,6 @@ func (v *Version) VetForWrite(ctx context.Context, op core.WriteOp) error {
 
 func (v *Version) encrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
 	const op = "key.(Version).encrypt"
-	if !v.requireEncryption() {
-		// for Cloud KMS and HSM, we skip encryption and just set the WrappingKeyId to the provider's key ID
-		v.CtKeyMaterial = v.GetKeyMaterial()
-		v.WrappingKeyId = ""
-		return nil
-	}
 	// for other provider types, we encrypt the key material with the wrapper
 	// structwrapping does not support embedding --> must wrap the storage-layer struct (see HashiCorp boundary)
 	if err := structwrapping.WrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
@@ -107,19 +101,10 @@ func (v *Version) encrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
 
 func (v *Version) decrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
 	const op = "key.(Version).decrypt"
-	if v.requireEncryption() {
-		if err := structwrapping.UnwrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
-			return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnwrapping))
-		}
-	} else if v.GetWrappingKeyId() != "" {
-		return errors.New(ctx, op, errors.CodeInvalidArgument, "unexpected wrapping key ID for provider type; material should not be encrypted")
+	if err := structwrapping.UnwrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnwrapping))
 	}
 	return nil
-}
-
-func (v *Version) requireEncryption() bool {
-	return v.GetProviderType() != types.ProviderType_PROVIDER_TYPE_CLOUD_KMS.String() &&
-		v.GetProviderType() != types.ProviderType_PROVIDER_TYPE_HSM.String()
 }
 
 // Compile-time assertion.
