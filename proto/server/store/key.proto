@@ -79,5 +79,55 @@ message Key {
   uint32 current_version = 9 [(buf.validate.field).uint32.gte = 1];
   // Labels associated with the key
   map<string, string> labels = 10;
+<<<<<<< HEAD:proto/server/store/key.proto
   caas.crypto.v1.KeyLifecycleState state = 11;
+=======
+  KeyStatus status = 11;
+}
+
+message RootKey {
+  // @gotags: gorm:"primary_key"
+  string id = 1 [(buf.validate.field).string = {prefix: "rkey_", min_len: 5}]; 
+  // @gotags: gorm:"default:current_timestamp"
+  google.protobuf.Timestamp create_time = 2;
+  // @gotags: gorm:"default:current_timestamp"
+  google.protobuf.Timestamp update_time = 3;
+  // @gotags: gorm:"not_null"
+  string primitive = 4;
+  // @gotags: gorm:"not_null"
+  bytes scope_specification = 5;
+  // @gotags: gorm:"not_null"
+  string policy_id = 6 [(buf.validate.field).string = {prefix: "pol_", min_len: 5}];
+  // id of the current version of the key
+  // @gotags: gorm:"not_null"
+  uint32 current_version = 7 [(buf.validate.field).uint32.gte = 1];
+  KeyStatus status = 8;
+}
+
+message RootKeyVersion {
+  // the ididentifier of the root key version
+  // it should be the same as the ID in the corresponding provider (KMS, HSM, etc.) if applicable
+  // @gotags: gorm:"primary_key"
+  string id = 1 [(buf.validate.field).string = {prefix: "rver_", min_len: 5}];
+  // version number
+  // @gotags: gorm:"not_null;uniqueIndex:key_version_idx"
+  uint32 version = 2;
+  // the public id of the root key to which this version belongs
+  // @gotags: gorm:"not_null,index;uniqueIndex:key_version_idx"
+  string root_key_id = 3 [(buf.validate.field).string = {prefix: "rkey_", min_len: 5}];
+  // @gotags: gorm:"default:current_timestamp"
+  google.protobuf.Timestamp create_time = 4;
+  // @gotags: gorm:"default:current_timestamp"
+  google.protobuf.Timestamp update_time = 5;
+  bytes digest = 9;
+  // digest algorithm used to calculate the digest
+  // @gotags: gorm:"not_null"
+  string digest_algorithm = 10;
+  // id of the provider where the key lives
+  // @gotags: gorm:"not_null"
+  string provider_id = 12 [(buf.validate.field).string = {prefix: "prv_", min_len: 5}];
+  // Lifecycle state of the root key version
+  // @gotags: gorm:"not_null"
+  KeyStatus status = 14;
+>>>>>>> 0c4123f (wrapping based on providerId):proto/store/key.proto
 }
