@@ -10,7 +10,7 @@ whose files are placed under `internal/db/testdb/`.
 
 1. [Test helpers (`testhelper_test.go`)](#1-test-helpers)
 2. [`DB` — construction and lifecycle (`db_test.go`)](#2-db--construction-and-lifecycle)
-3. [`DB.LookupById` / `DB.SearchWhere`](#3-dblookupbyid--dbsearchwhere)
+3. [`DB.LookupByID` / `DB.SearchWhere`](#3-dblookupbyid--dbsearchwhere)
 4. [`DB.Create`](#4-dbcreate)
 5. [`DB.Update`](#5-dbupdate)
 6. [`DB.Delete`](#6-dbdelete)
@@ -30,17 +30,23 @@ whose files are placed under `internal/db/testdb/`.
 ## 1. Test Helpers
 
 **File:** `testhelper_test.go`  
-**Package:** `db_test`
+**Package:** `db`
 
 These are not test cases themselves but setup/teardown primitives used across all test files.
 
 | Helper | What it provides |
 |--------|-----------------|
-| `setupDB(t)` | Opens a `*db.DB` backed by a per-test SQLite file in `testdb/<TestName>.db`; auto-migrates `users` and `roles` tables; registers `t.Cleanup` to close the DB and delete the file. |
-| `mustCreateUser(t, w, u)` | Inserts a `User` row via `db.Create`; fails the test immediately on error. |
-| `mustCreateRole(t, w, r)` | Inserts a `Role` row via `db.Create`; fails the test immediately on error. |
-| `newUser(name)` | Returns a `User` with a freshly generated ULID primary key and the given name. |
-| `newRole(name)` | Returns a `Role` with a freshly generated ULID primary key and the given name. |
+| `setupDB(t, opt...)` | Opens a `*DB` backed by a per-test SQLite file in `testdb/<TestName>.db`; auto-migrates `users`, `roles`, and `oplog_entries` tables; registers `t.Cleanup` to close the DB and delete the file. |
+| `setupSwapSafeDB(t, opt...)` | Like `setupDB` but wraps the result in a `*SwapSafeDB`. |
+| `openRawGORM(t, label)` | Opens a bare `*gorm.DB` against a second SQLite file; used by `SwapSafeDB` tests. |
+| `mustCreateUser(t, w, u)` | Inserts a `User` row via `Writer.Create`; fails the test immediately on error. |
+| `mustCreateRole(t, w, r)` | Inserts a `Role` row via `Writer.Create`; fails the test immediately on error. |
+| `newUser(name)` | Returns a `*User` with a freshly generated ULID primary key and the given name. |
+| `newRole(name)` | Returns a `*Role` with a freshly generated ULID primary key and the given name. |
+| `requireUser(t, r, id)` | Asserts a `User` exists by ID; returns the row. |
+| `requireUserGone(t, r, id)` | Asserts a `User` does NOT exist by ID. |
+| `stubBreaker` | Minimal in-process `CircuitBreaker` stub; set `Open = true` to simulate an open circuit. |
+| `alwaysInvalidUser` | Embeds `User`; overrides `VetForWrite` to always return an error. |
 
 ---
 
@@ -48,73 +54,73 @@ These are not test cases themselves but setup/teardown primitives used across al
 
 **File:** `db_test.go`
 
-### `TestNew_Success`
+### `TestNew_Success` [IMPLEMENTED]
 Opens a `*DB` with the SQLite dialector and no extra options.  
 Checks: no error, returned pointer is non-nil.
 
-### `TestNew_WithOptions`
+### `TestNew_WithOptions` [IMPLEMENTED]
 Opens a `*DB` passing `WithSlowQueryThreshold`, `WithMaxOpenConns`, `WithMaxIdleConns`,
 `WithConnMaxLifetime`.  
-Checks: no error; verifies the options survive into the resolved `options` struct (via a
-white-box field read or a subsequent `Ping`).
+Checks: no error; verifies the options survive into the resolved `options` struct via
+white-box field reads on `d.opts`.
 
-### `TestNew_PingCalledOnOpen`
+### `TestNew_PingCalledOnOpen` [IMPLEMENTED]
 Opens a `*DB` against a valid SQLite path.  
 Checks: `Ping` returns nil immediately after `New`, confirming the connection is live.
 
-### `TestDB_Ping_Healthy`
+### `TestDB_Ping_Healthy` [IMPLEMENTED]
 Calls `Ping` on an open `*DB`.  
 Checks: returns nil.
 
-### `TestDB_Close_ReleasesConnections`
+### `TestDB_Close_ReleasesConnections` [IMPLEMENTED]
 Calls `Close` on an open `*DB`.  
 Checks: no error; a subsequent `Ping` returns a non-nil error.
 
-### `TestDB_Escape_CallsFn`
+### `TestDB_Escape_CallsFn` [IMPLEMENTED]
 Calls `Escape` with a function that increments a local counter.  
 Checks: fn is called exactly once; the `*gorm.DB` argument is non-nil.
 
-### `TestDB_Escape_PropagatesError`
+### `TestDB_Escape_PropagatesError` [IMPLEMENTED]
 Calls `Escape` with a function that returns a sentinel error.  
-Checks: `Escape` returns that error (wrapped).
+Checks: `Escape` returns that error (wrapped or as-is).
 
-### `TestDB_Migrator_ReturnsNonNil`
+### `TestDB_Migrator_ReturnsNonNil` [IMPLEMENTED]
 Calls `DB.Migrator()`.  
 Checks: returned `*Migrator` is non-nil.
 
 ---
 
-## 3. `DB.LookupById` / `DB.SearchWhere`
+## 3. `DB.LookupByID` / `DB.SearchWhere`
 
 **File:** `db_test.go`
 
-### `TestLookupById_Found`
-Inserts a `User`, then calls `LookupById` with its ID.  
+### `TestLookupByID_Found` [IMPLEMENTED]
+Inserts a `User`, then calls `LookupByID` with its ID.  
 Checks: no error; returned struct matches the inserted data.
 
-### `TestLookupById_NotFound`
-Calls `LookupById` with a random ID that does not exist.  
-Checks: error code is `CodeNotFound`.
+### `TestLookupByID_NotFound` [IMPLEMENTED]
+Calls `LookupByID` with a random ID that does not exist.  
+Checks: error satisfies `errors.IsNotFound`.
 
-### `TestLookupById_WithWhereClause_Match`
-Inserts a `User`, calls `LookupById` with a correct ID and
+### `TestLookupByID_WithWhereClause_Match` [IMPLEMENTED]
+Inserts a `User`, calls `LookupByID` with a correct ID and
 `WithWhereClause("name = ?", correctName)`.  
 Checks: no error; record is returned.
 
-### `TestLookupById_WithWhereClause_Mismatch`
-Inserts a `User`, calls `LookupById` with a correct ID and
+### `TestLookupByID_WithWhereClause_Mismatch` [IMPLEMENTED]
+Inserts a `User`, calls `LookupByID` with a correct ID and
 `WithWhereClause("name = ?", wrongName)`.  
-Checks: error code is `CodeNotFound` because the where clause excludes the row.
+Checks: error satisfies `errors.IsNotFound` because the where clause excludes the row.
 
-### `TestSearchWhere_ReturnsMatching`
+### `TestSearchWhere_ReturnsMatching` [IMPLEMENTED]
 Inserts three `User` rows with two distinct names. Calls `SearchWhere` filtering on one name.  
 Checks: no error; exactly two rows are returned with the expected names.
 
-### `TestSearchWhere_EmptyResult`
+### `TestSearchWhere_EmptyResult` [IMPLEMENTED]
 Calls `SearchWhere` with a where clause that matches nothing.  
-Checks: no error; returned slice is empty (not a `CodeNotFound` error).
+Checks: no error; returned slice is empty (not a not-found error).
 
-### `TestSearchWhere_ReturnsAll_NoFilter`
+### `TestSearchWhere_ReturnsAll_NoFilter` [IMPLEMENTED]
 Inserts three `User` rows. Calls `SearchWhere("1 = 1", nil)`.  
 Checks: no error; three rows are returned.
 
@@ -124,47 +130,46 @@ Checks: no error; three rows are returned.
 
 **File:** `db_test.go`
 
-### `TestCreate_InsertsRow`
+### `TestCreate_InsertsRow` [IMPLEMENTED]
 Calls `Create` with a new `User`.  
-Checks: no error; a subsequent `LookupById` finds the row with matching fields.
+Checks: no error; a subsequent `LookupByID` finds the row with matching fields.
 
-### `TestCreate_DuplicatePrimaryKey_AlreadyExists`
+### `TestCreate_DuplicatePrimaryKey_AlreadyExists` [IMPLEMENTED]
 Creates the same `User` twice (same primary key).  
-Checks: second call returns an error with code `CodeAlreadyExists`.
+Checks: second call returns an error satisfying `errors.IsAlreadyExists`.
 
-### `TestCreate_WithBeforeWrite_AbortOnError`
+### `TestCreate_WithBeforeWrite_AbortOnError` [IMPLEMENTED]
 Passes `WithBeforeWrite` returning a sentinel error.  
-Checks: `Create` returns the sentinel error; no row is inserted (verified by `LookupById`
-returning `CodeNotFound`).
+Checks: `Create` returns the error; no row is inserted (verified by `requireUserGone`).
 
-### `TestCreate_WithBeforeWrite_CalledOnSuccess`
+### `TestCreate_WithBeforeWrite_CalledOnSuccess` [IMPLEMENTED]
 Passes `WithBeforeWrite` that records a call.  
 Checks: `Create` succeeds; the hook was called exactly once with the model value.
 
-### `TestCreate_WithAfterWrite_CalledOnSuccess`
+### `TestCreate_WithAfterWrite_CalledOnSuccess` [IMPLEMENTED]
 Passes `WithAfterWrite` that records a call.  
 Checks: `Create` succeeds; the hook was called exactly once.
 
-### `TestCreate_WithAfterWrite_NotCalledOnError`
+### `TestCreate_WithAfterWrite_NotCalledOnError` [IMPLEMENTED]
 Passes `WithBeforeWrite` returning an error AND `WithAfterWrite` recording a call.  
 Checks: `Create` fails; `WithAfterWrite` hook was NOT called.
 
-### `TestCreate_WithSkipVetForWrite`
-Creates a model that implements `core.VetForWriter` and returns an error from it.  
+### `TestCreate_VetForWrite_CalledAndRejectsInvalid` [IMPLEMENTED]
+Creates a `User` with an empty `Name` (rejected by `VetForWrite`).  
+Checks: `Create` returns an error satisfying `errors.IsInvalidArgument`; no row is inserted.
+
+### `TestCreate_WithSkipVetForWrite` [IMPLEMENTED]
+Uses `alwaysInvalidUser` whose `VetForWrite` always returns an error.  
 Checks: without `WithSkipVetForWrite` the create fails; with `WithSkipVetForWrite` it succeeds.
 
-### `TestCreate_VetForWrite_CalledAndRejectsInvalid`
-Creates a model whose `VetForWrite` returns an error for `core.OpCreate`.  
-Checks: `Create` returns an error with code `CodeInvalidArgument`; no row is inserted.
-
-### `TestCreate_WithOplogMessage_WritesOplogEntry`
+### `TestCreate_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
 Calls `Create` with `WithOplogMessage(...)` and an oplog key set on the DB.  
-Checks: no error; an `oplog_entries` row exists whose `op` field is `"create"` and whose
-HMAC is valid (call `VerifyOplogEntry`).
+Checks: no error; an `oplog_entries` row exists whose `op` is `"create"`, `type_name` is `"User"`,
+HMAC is non-empty, and `VerifyOplogEntry` returns nil.
 
-### `TestCreate_WithTableName_OverridesTable`
-Passes `WithTableName("alt_users")` to `Create`.  
-Checks: the row lands in `alt_users` (requires that table to be pre-created in the test).
+### `TestCreate_WithTableName_OverridesTable` [IMPLEMENTED]
+Pre-creates an `alt_users` table, then calls `Create` with `WithTableName("alt_users")`.  
+Checks: the row lands in `alt_users`; the normal `users` table remains empty for that ID.
 
 ---
 
@@ -172,39 +177,39 @@ Checks: the row lands in `alt_users` (requires that table to be pre-created in t
 
 **File:** `db_test.go`
 
-### `TestUpdate_ModifiesRow`
+### `TestUpdate_ModifiesRow` [IMPLEMENTED]
 Inserts a `User`, changes its `Name`, calls `Update`.  
-Checks: no error; `LookupById` returns the new name.
+Checks: no error; `LookupByID` returns the new name.
 
-### `TestUpdate_NotFound`
+### `TestUpdate_NotFound` [IMPLEMENTED]
 Calls `Update` for a `User` with a non-existent primary key.  
-Checks: error code is `CodeNotFound`.
+Checks: error satisfies `errors.IsNotFound`.
 
-### `TestUpdate_WithColumns_RestrictsUpdate`
+### `TestUpdate_WithColumns_RestrictsUpdate` [IMPLEMENTED]
 Inserts a `User` with `Name = "Alice"` and `Email = "a@x.com"`. Calls `Update` with
 `WithColumns("name")` setting `Name = "Bob"` and `Email = "b@x.com"`.  
 Checks: name changed to `"Bob"`; email remains `"a@x.com"`.
 
-### `TestUpdate_WithWhereClause_MatchingVersion`
+### `TestUpdate_WithWhereClause_MatchingVersion` [IMPLEMENTED]
 Inserts a `User` with `Version = 1`. Calls `Update` with
 `WithWhereClause("version = ?", 1)` and `Version = 2`.  
 Checks: no error; row now has `Version = 2`.
 
-### `TestUpdate_WithWhereClause_StaleVersion`
-Same as above but passes `WithWhereClause("version = ?", 99)` (stale).  
-Checks: error code is `CodeNotFound` because no rows are affected.
+### `TestUpdate_WithWhereClause_StaleVersion` [IMPLEMENTED]
+Same setup but passes `WithWhereClause("version = ?", 99)` (stale).  
+Checks: error satisfies `errors.IsNotFound` because no rows are affected.
 
-### `TestUpdate_WithBeforeWrite_AbortOnError`
+### `TestUpdate_WithBeforeWrite_AbortOnError` [IMPLEMENTED]
 Passes `WithBeforeWrite` returning an error.  
 Checks: `Update` fails; row is unchanged in DB.
 
-### `TestUpdate_WithAfterWrite_CalledOnSuccess`
+### `TestUpdate_WithAfterWrite_CalledOnSuccess` [IMPLEMENTED]
 Passes `WithAfterWrite` that records a call.  
 Checks: `Update` succeeds; hook was called exactly once.
 
-### `TestUpdate_WithOplogMessage_WritesOplogEntry`
+### `TestUpdate_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
 Calls `Update` with `WithOplogMessage(...)`.  
-Checks: an `oplog_entries` row with `op = "update"` exists and has a valid HMAC.
+Checks: an `oplog_entries` row with `op = "update"` exists and `VerifyOplogEntry` returns nil.
 
 ---
 
@@ -212,25 +217,25 @@ Checks: an `oplog_entries` row with `op = "update"` exists and has a valid HMAC.
 
 **File:** `db_test.go`
 
-### `TestDelete_RemovesRow`
+### `TestDelete_RemovesRow` [IMPLEMENTED]
 Inserts a `User`, calls `Delete`.  
-Checks: no error; `LookupById` returns `CodeNotFound`.
+Checks: no error; `requireUserGone` confirms the row is gone.
 
-### `TestDelete_NotFound`
+### `TestDelete_NotFound` [IMPLEMENTED]
 Calls `Delete` for a `User` with a non-existent primary key.  
-Checks: error code is `CodeNotFound`.
+Checks: error satisfies `errors.IsNotFound`.
 
-### `TestDelete_WithBeforeWrite_AbortOnError`
+### `TestDelete_WithBeforeWrite_AbortOnError` [IMPLEMENTED]
 Passes `WithBeforeWrite` returning an error.  
 Checks: `Delete` fails; row still exists in DB.
 
-### `TestDelete_WithAfterWrite_CalledOnSuccess`
+### `TestDelete_WithAfterWrite_CalledOnSuccess` [IMPLEMENTED]
 Passes `WithAfterWrite` that records a call.  
 Checks: `Delete` succeeds; hook was called exactly once.
 
-### `TestDelete_WithOplogMessage_WritesOplogEntry`
+### `TestDelete_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
 Calls `Delete` with `WithOplogMessage(...)`.  
-Checks: an `oplog_entries` row with `op = "delete"` exists and has a valid HMAC.
+Checks: an `oplog_entries` row with `op = "delete"` exists and `VerifyOplogEntry` returns nil.
 
 ---
 
@@ -238,16 +243,16 @@ Checks: an `oplog_entries` row with `op = "delete"` exists and has a valid HMAC.
 
 **File:** `db_test.go`
 
-### `TestDeleteWhere_RemovesMatchingRows`
+### `TestDeleteWhere_RemovesMatchingRows` [IMPLEMENTED]
 Inserts three `Role` rows with two distinct `Name` values. Calls `DeleteWhere` filtering
 on one name.  
 Checks: no error; the matching rows are gone; the non-matching row still exists.
 
-### `TestDeleteWhere_NoMatchIsNotError`
+### `TestDeleteWhere_NoMatchIsNotError` [IMPLEMENTED]
 Calls `DeleteWhere` with a clause that matches nothing.  
 Checks: no error (zero rows deleted is not an error).
 
-### `TestDeleteWhere_DoesNotInvokeHooks`
+### `TestDeleteWhere_DoesNotInvokeHooks` [IMPLEMENTED]
 Passes `WithBeforeWrite` and `WithAfterWrite` hooks to `DeleteWhere`.  
 Checks: neither hook is called (hooks are for single-row writes only).
 
@@ -257,47 +262,50 @@ Checks: neither hook is called (hooks are for single-row writes only).
 
 **File:** `db_test.go`
 
-### `TestDoTx_Commit`
+### `TestDoTx_Commit` [IMPLEMENTED]
 Calls `DoTx` with a handler that creates a `User`.  
 Checks: no error; the `User` is visible outside the transaction.
 
-### `TestDoTx_Rollback_HandlerError`
+### `TestDoTx_Rollback_HandlerError` [IMPLEMENTED]
 Calls `DoTx` with a handler that creates a `User` then returns a sentinel error.  
 Checks: `DoTx` returns the error; the `User` is NOT visible outside (rollback occurred).
 
-### `TestDoTx_MultipleWrites_Atomic`
+### `TestDoTx_MultipleWrites_Atomic` [IMPLEMENTED]
 Calls `DoTx` with a handler that creates a `User` and a `Role`.  
-Checks: both rows are visible after commit; if the handler returns an error after the
-first write, neither row is visible.
+Checks: both rows are visible after commit.
 
-### `TestDoTx_HandlerReceivesTransactionalReaderWriter`
+### `TestDoTx_MultipleWrites_Atomic_Rollback` [IMPLEMENTED]
+Calls `DoTx` with a handler that creates a `User` and a `Role` then returns an error.  
+Checks: neither row is visible after rollback.
+
+### `TestDoTx_HandlerReceivesTransactionalReaderWriter` [IMPLEMENTED]
 Inside a `DoTx` handler, reads a row written in the same transaction via the handler's
 `Reader`.  
 Checks: the uncommitted row is visible to reads within the same transaction.
 
-### `TestDoTx_RetryOnRetryableError`
-Injects a retryable error (simulated serialization failure) for the first N attempts,
-then succeeds.  
-Checks: `DoTx` retries and ultimately succeeds; commit count equals expected retries + 1.
+### `TestDoTx_RetryOnRetryableError` [IMPLEMENTED]
+Handler returns a `testRetryableErr` on the first attempt, succeeds on the second.  
+Checks: `DoTx` retries and ultimately succeeds; handler was called exactly twice.  
+> **Note:** Replace `testRetryableErr` with `mattn/go-sqlite3.ErrNoExtended(5)` once
+> `gorm.io/driver/sqlite` is in `go.mod` and `isRetryable` is implemented.
 
-### `TestDoTx_ExhaustsRetryLimit`
-Injects a retryable error on every attempt with `WithRetryLimit(2)`.  
-Checks: `DoTx` returns an error with code `CodeUnavailable`; the handler was called
-exactly 3 times (initial + 2 retries).
+### `TestDoTx_ExhaustsRetryLimit` [IMPLEMENTED]
+Handler always returns `testRetryableErr` with `WithRetryLimit(2)`.  
+Checks: `DoTx` returns an error with code `CodeUnavailable`; handler was called exactly
+3 times (1 initial + 2 retries).
 
-### `TestDoTx_ContextCancelledDuringRetry`
-Cancels the context between retry attempts.  
-Checks: `DoTx` returns an error with code `CodeUnavailable`; no further attempts occur
-after cancellation.
+### `TestDoTx_ContextCancelledDuringRetry` [IMPLEMENTED]
+Cancels the context after the first handler invocation; handler always returns `testRetryableErr`.  
+Checks: `DoTx` returns an error; handler is not called more than twice after cancellation.
 
-### `TestDoTx_WithBackoff_ConstBackoff`
-Uses `WithRetryLimit(1)` and `WithBackoff(ConstBackoff{Wait: 1*time.Millisecond})` with
-a one-shot retryable error.  
-Checks: `DoTx` succeeds; elapsed time is ≥ 1ms (backoff was applied).
+### `TestDoTx_WithBackoff_ConstBackoff` [IMPLEMENTED]
+Uses `WithRetryLimit(1)` and `WithBackoff(ConstBackoff{Wait: 5ms})` with a one-shot
+retryable error.  
+Checks: `DoTx` succeeds; elapsed time is ≥ 5ms confirming the backoff was applied.
 
-### `TestDoTx_WithBackoff_ExpBackoff`
-Uses `WithRetryLimit(2)` and `WithBackoff(ExpBackoff{Base: 1*time.Millisecond, Cap: 50*time.Millisecond})`.  
-Checks: `DoTx` succeeds eventually; the delay increases between attempts.
+### `TestDoTx_WithBackoff_ExpBackoff` [IMPLEMENTED]
+Uses `WithRetryLimit(3)` and `WithBackoff(ExpBackoff{Base: 1ms, Cap: 50ms})`.  
+Checks: `DoTx` succeeds; each inter-attempt delay does not exceed Cap + scheduling slack.
 
 ---
 
@@ -305,38 +313,38 @@ Checks: `DoTx` succeeds eventually; the delay increases between attempts.
 
 **File:** `swap_safe_db_test.go`
 
-### `TestNewSwapSafe_WrapsDB`
+### `TestNewSwapSafe_WrapsDB` [UNIMPLEMENTED]
 Calls `NewSwapSafe(db)`.  
 Checks: returned pointer is non-nil; implements `ReadWriter`.
 
-### `TestSwapSafeDB_Swap_ReplacesConnection`
-Opens two `*DB` instances (`db1`, `db2`) against different SQLite files each with a
-distinct schema/seed. Wraps `db1` in `SwapSafeDB`, calls `Swap(ctx, db2.gdb)`.  
-Checks: subsequent `LookupById` calls resolve against `db2`.
+### `TestSwapSafeDB_Swap_ReplacesConnection` [UNIMPLEMENTED]
+Opens two `*DB` instances against different SQLite files. Wraps the first in `SwapSafeDB`,
+calls `Swap(ctx, db2.underlying)`.  
+Checks: subsequent `LookupByID` calls resolve against the second connection.
 
-### `TestSwapSafeDB_Swap_NilNewDB_Error`
+### `TestSwapSafeDB_Swap_NilNewDB_Error` [UNIMPLEMENTED]
 Calls `Swap(ctx, nil)`.  
-Checks: returns error with code `CodeInvalidArgument`.
+Checks: returns error satisfying `errors.IsInvalidArgument`.
 
-### `TestSwapSafeDB_Swap_ClosesOldConnection`
-After a successful `Swap`, calls the old connection's `Ping`.  
+### `TestSwapSafeDB_Swap_ClosesOldConnection` [UNIMPLEMENTED]
+After a successful `Swap`, pings the old raw connection.  
 Checks: the old connection is closed.
 
-### `TestSwapSafeDB_Swap_BlocksUntilInFlightComplete`
-Starts a long-running read inside a goroutine. Concurrently calls `Swap`.  
-Checks: `Swap` does not complete until the read goroutine releases its read lock
-(verified with timing or a channel handshake). No data race (`-race` flag).
+### `TestSwapSafeDB_Swap_BlocksUntilInFlightComplete` [UNIMPLEMENTED]
+Starts a long-running read in a goroutine. Concurrently calls `Swap`.  
+Checks: `Swap` does not complete until the read goroutine releases its read lock;
+no data race under `go test -race`.
 
-### `TestSwapSafeDB_ConcurrentReads_NoRace`
-Launches 50 goroutines all calling `LookupById` concurrently on a `SwapSafeDB`.  
+### `TestSwapSafeDB_ConcurrentReads_NoRace` [UNIMPLEMENTED]
+Launches 50 goroutines all calling `LookupByID` concurrently on a `SwapSafeDB`.  
 Checks: all reads succeed without a data race (`go test -race`).
 
-### `TestSwapSafeDB_Escape_HoldsReadLock`
+### `TestSwapSafeDB_Escape_HoldsReadLock` [UNIMPLEMENTED]
 Calls `Escape` on a `SwapSafeDB` while concurrently calling `Swap`.  
 Checks: `Swap` waits for `Escape`'s fn to finish; no data race.
 
-### `TestSwapSafeDB_DelegatesAllMethods`
-Exercises `LookupById`, `SearchWhere`, `Create`, `Update`, `Delete`, `DeleteWhere`,
+### `TestSwapSafeDB_DelegatesAllMethods` [UNIMPLEMENTED]
+Exercises `LookupByID`, `SearchWhere`, `Create`, `Update`, `Delete`, `DeleteWhere`,
 `DoTx` via the `SwapSafeDB` wrapper.  
 Checks: each method produces identical semantics to calling the underlying `*DB` directly.
 
@@ -346,35 +354,35 @@ Checks: each method produces identical semantics to calling the underlying `*DB`
 
 **File:** `generics_test.go`
 
-### `TestLookupBy_TypedResult`
+### `TestLookupBy_TypedResult` [UNIMPLEMENTED]
 Calls `db.LookupBy[User](ctx, r, id)`.  
 Checks: no error; result type is `*User`; fields match the inserted row.
 
-### `TestLookupBy_NotFound`
+### `TestLookupBy_NotFound` [UNIMPLEMENTED]
 Calls `db.LookupBy[User](ctx, r, unknownID)`.  
-Checks: returns `(nil, err)` with code `CodeNotFound`.
+Checks: returns `(nil, err)` satisfying `errors.IsNotFound`.
 
-### `TestSearchWhere_TypedSlice`
+### `TestSearchWhere_TypedSlice` [UNIMPLEMENTED]
 Calls `db.SearchWhere[User](ctx, r, "name = ?", []any{"Alice"})`.  
 Checks: returns `[]*User`; all elements have the expected name.
 
-### `TestSearchWhere_EmptySlice`
+### `TestSearchWhere_EmptySlice` [UNIMPLEMENTED]
 Calls `db.SearchWhere[User](ctx, r, "name = ?", []any{"NoSuchName"})`.  
 Checks: returns empty `[]*User`, not an error.
 
-### `TestCreate_Generic`
+### `TestCreate_Generic` [UNIMPLEMENTED]
 Calls `db.Create[User](ctx, w, &user)`.  
 Checks: no error; `LookupBy` finds the row.
 
-### `TestUpdate_Generic`
+### `TestUpdate_Generic` [UNIMPLEMENTED]
 Calls `db.Update[User](ctx, w, &updatedUser)`.  
 Checks: no error; `LookupBy` returns the updated fields.
 
-### `TestDelete_Generic`
+### `TestDelete_Generic` [UNIMPLEMENTED]
 Calls `db.Delete[User](ctx, w, &user)`.  
-Checks: no error; `LookupBy` returns `CodeNotFound`.
+Checks: no error; `LookupBy` satisfies `errors.IsNotFound`.
 
-### `TestDeleteWhere_Generic`
+### `TestDeleteWhere_Generic` [UNIMPLEMENTED]
 Calls `db.DeleteWhere[User](ctx, w, "name = ?", []any{"Alice"})`.  
 Checks: matching rows deleted; non-matching rows untouched.
 
@@ -384,52 +392,52 @@ Checks: matching rows deleted; non-matching rows untouched.
 
 **File:** `errors_test.go`
 
-### `TestWrapError_RecordNotFound`
+### `TestWrapError_RecordNotFound` [UNIMPLEMENTED]
 Passes `gorm.ErrRecordNotFound` to `wrapError`.  
-Checks: result is a domain error with code `CodeNotFound`.
+Checks: result satisfies `errors.IsNotFound`.
 
-### `TestWrapError_DuplicatedKey`
+### `TestWrapError_DuplicatedKey` [UNIMPLEMENTED]
 Passes `gorm.ErrDuplicatedKey` to `wrapError`.  
-Checks: code is `CodeAlreadyExists`.
+Checks: result satisfies `errors.IsAlreadyExists`.
 
-### `TestWrapError_ForeignKeyViolated`
+### `TestWrapError_ForeignKeyViolated` [UNIMPLEMENTED]
 Passes `gorm.ErrForeignKeyViolated` to `wrapError`.  
-Checks: code is `CodeFailedPrecondition`.
+Checks: result satisfies `errors.IsFailedPrecondition`.
 
-### `TestWrapError_InvalidData`
+### `TestWrapError_InvalidData` [UNIMPLEMENTED]
 Passes `gorm.ErrInvalidData` to `wrapError`.  
-Checks: code is `CodeInvalidArgument`.
+Checks: result satisfies `errors.IsInvalidArgument`.
 
-### `TestWrapError_PrimaryKeyRequired`
+### `TestWrapError_PrimaryKeyRequired` [UNIMPLEMENTED]
 Passes `gorm.ErrPrimaryKeyRequired` to `wrapError`.  
-Checks: code is `CodeInvalidArgument`.
+Checks: result satisfies `errors.IsInvalidArgument`.
 
-### `TestWrapError_PreservesExistingDomainError`
-Passes a `*errors.Error` with code `CodePermissionDenied` to `wrapError`.  
-Checks: returned error still has code `CodePermissionDenied` (code is not overwritten);
+### `TestWrapError_PreservesExistingDomainError` [UNIMPLEMENTED]
+Passes a `*errors.Error` with code `CodeUnauthenticated` to `wrapError`.  
+Checks: returned error still has code `CodeUnauthenticated` (not overwritten);
 the `Op` chain is extended.
 
-### `TestWrapError_UnknownError_CodeInternal`
-Passes `errors.New("some random error")` to `wrapError`.  
-Checks: code is `CodeInternal`.
+### `TestWrapError_UnknownError_CodeInternal` [UNIMPLEMENTED]
+Passes a plain `stderrors.New("random")` to `wrapError`.  
+Checks: result has code `CodeInternal`.
 
-### `TestIsRetryable_PostgresSerializationFailure`
+### `TestIsRetryable_PostgresSerializationFailure` [UNIMPLEMENTED]
 Wraps a fake Postgres error with SQLSTATE `40001`.  
 Checks: `isRetryable` returns `true`.
 
-### `TestIsRetryable_PostgresDeadlock`
+### `TestIsRetryable_PostgresDeadlock` [UNIMPLEMENTED]
 Wraps a fake Postgres error with SQLSTATE `40P01`.  
 Checks: `isRetryable` returns `true`.
 
-### `TestIsRetryable_SQLiteBusy`
+### `TestIsRetryable_SQLiteBusy` [UNIMPLEMENTED]
 Wraps a SQLite error with numeric code `5` (SQLITE_BUSY).  
 Checks: `isRetryable` returns `true`.
 
-### `TestIsRetryable_SQLiteLocked`
+### `TestIsRetryable_SQLiteLocked` [UNIMPLEMENTED]
 Wraps a SQLite error with numeric code `6` (SQLITE_LOCKED).  
 Checks: `isRetryable` returns `true`.
 
-### `TestIsRetryable_NonRetryable`
+### `TestIsRetryable_NonRetryable` [UNIMPLEMENTED]
 Passes `gorm.ErrRecordNotFound` to `isRetryable`.  
 Checks: returns `false`.
 
@@ -439,24 +447,22 @@ Checks: returns `false`.
 
 **File:** `tx_test.go`
 
-### `TestConstBackoff_AlwaysReturnsSameDelay`
-Calls `ConstBackoff{Wait: 50*time.Millisecond}.Next(attempt)` for attempts 0, 1, 5, 100.  
+### `TestConstBackoff_AlwaysReturnsSameDelay` [UNIMPLEMENTED]
+Calls `ConstBackoff{Wait: 50ms}.Next(attempt)` for attempts 0, 1, 5, 100.  
 Checks: every call returns exactly `50ms`.
 
-### `TestExpBackoff_IncreasesWithAttempt`
-Calls `ExpBackoff{Base: 10*time.Millisecond, Cap: 500*time.Millisecond}.Next(attempt)`
-for attempts 0 through 10.  
+### `TestExpBackoff_IncreasesWithAttempt` [UNIMPLEMENTED]
+Calls `ExpBackoff{Base: 10ms, Cap: 500ms}.Next(attempt)` for attempts 0 through 10.  
 Checks: the ceiling is non-decreasing; no value exceeds `Cap`; all values are ≥ 0.
 
-### `TestExpBackoff_NeverExceedsCap`
-Calls `ExpBackoff{Base: 100*time.Millisecond, Cap: 200*time.Millisecond}.Next(attempt)`
-for a large attempt (e.g. 100).  
+### `TestExpBackoff_NeverExceedsCap` [UNIMPLEMENTED]
+Calls `ExpBackoff{Base: 100ms, Cap: 200ms}.Next(100)`.  
 Checks: returned duration is ≤ `200ms`.
 
-### `TestExpBackoff_ZeroBaseDefaultsTo20ms`
+### `TestExpBackoff_ZeroBaseDefaultsTo20ms` [UNIMPLEMENTED]
 Constructs `ExpBackoff{}` (zero value).  
-Checks: `Next(0)` returns a duration in `[0, 1s)` — confirming the 20ms base default
-kicks in and does not panic.
+Checks: `Next(0)` returns a duration in `[0, 1s)` — the 20ms base default applies
+and the call does not panic.
 
 ---
 
@@ -464,33 +470,31 @@ kicks in and does not panic.
 
 **File:** `migrate_test.go`
 
-### `TestMigrator_Register_AccumulatesMigrations`
+### `TestMigrator_Register_AccumulatesMigrations` [UNIMPLEMENTED]
 Calls `Register` twice, each with one migration.  
 Checks: the internal `migrations` slice has length 2.
 
-### `TestMigrator_Migrate_AppliesAll`
-Registers two migrations (each creates a distinct table).  
-Calls `Migrate`.  
+### `TestMigrator_Migrate_AppliesAll` [UNIMPLEMENTED]
+Registers two migrations (each creates a distinct table). Calls `Migrate`.  
 Checks: no error; both tables exist in the database.
 
-### `TestMigrator_Migrate_Idempotent`
+### `TestMigrator_Migrate_Idempotent` [UNIMPLEMENTED]
 Calls `Migrate` twice with the same migrations.  
 Checks: second call returns no error; tables have not been re-created or duplicated.
 
-### `TestMigrator_Migrate_AppliesInIDOrder`
+### `TestMigrator_Migrate_AppliesInIDOrder` [UNIMPLEMENTED]
 Registers migrations in reverse order (ID `"B"` before `"A"`).  
-Checks: they are applied in ascending ID order (verified by which table appears first
-or by a side-effect counter).
+Checks: they are applied in ascending ID order.
 
-### `TestMigrator_RollbackLast_RevertsMostRecent`
+### `TestMigrator_RollbackLast_RevertsMostRecent` [UNIMPLEMENTED]
 Applies two migrations (`"A"` and `"B"`). Calls `RollbackLast`.  
 Checks: no error; migration `"B"`'s table no longer exists; `"A"`'s table still exists.
 
-### `TestMigrator_RollbackLast_NilRollback_Error`
+### `TestMigrator_RollbackLast_NilRollback_Error` [UNIMPLEMENTED]
 Applies a migration whose `Rollback` field is nil. Calls `RollbackLast`.  
 Checks: returns an error (irreversible migration cannot be rolled back).
 
-### `TestMigrator_RollbackTo_RevertsRange`
+### `TestMigrator_RollbackTo_RevertsRange` [UNIMPLEMENTED]
 Applies three migrations (`"A"`, `"B"`, `"C"`). Calls `RollbackTo("B")`.  
 Checks: both `"B"` and `"C"` are reverted; `"A"` remains applied.
 
@@ -500,41 +504,41 @@ Checks: both `"B"` and `"C"` are reverted; `"A"` remains applied.
 
 **File:** `oplog_test.go`
 
-### `TestVerifyOplogEntry_ValidHMAC`
-Computes a valid `OplogEntry` (via `computeHMAC` or a write path), then calls
-`VerifyOplogEntry` with the correct key.  
+### `TestVerifyOplogEntry_ValidHMAC` [UNIMPLEMENTED]
+Builds a signed `OplogEntry` via `computeHMAC`, then calls `VerifyOplogEntry` with the
+correct key.  
 Checks: returns nil.
 
-### `TestVerifyOplogEntry_TamperedOp`
-Alters `entry.Op` after creation and calls `VerifyOplogEntry`.  
+### `TestVerifyOplogEntry_TamperedOp` [UNIMPLEMENTED]
+Alters `entry.Op` after signing and calls `VerifyOplogEntry`.  
 Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_TamperedMetadata`
-Alters `entry.Metadata` after creation and calls `VerifyOplogEntry`.  
+### `TestVerifyOplogEntry_TamperedMetadata` [UNIMPLEMENTED]
+Alters `entry.Metadata` after signing and calls `VerifyOplogEntry`.  
 Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_TamperedHMAC`
+### `TestVerifyOplogEntry_TamperedHMAC` [UNIMPLEMENTED]
 Overwrites `entry.HMAC` with a random string and calls `VerifyOplogEntry`.  
 Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_WrongKey`
+### `TestVerifyOplogEntry_WrongKey` [UNIMPLEMENTED]
 Calls `VerifyOplogEntry` with a key different from the one used to sign.  
 Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_NilEntry`
+### `TestVerifyOplogEntry_NilEntry` [UNIMPLEMENTED]
 Calls `VerifyOplogEntry(ctx, nil, key)`.  
-Checks: returns error with code `CodeInvalidArgument`.
+Checks: returns error satisfying `errors.IsInvalidArgument`.
 
-### `TestVerifyOplogEntry_EmptyKey`
+### `TestVerifyOplogEntry_EmptyKey` [UNIMPLEMENTED]
 Calls `VerifyOplogEntry(ctx, entry, nil)`.  
-Checks: returns error with code `CodeInvalidArgument`.
+Checks: returns error satisfying `errors.IsInvalidArgument`.
 
-### `TestWriteOplogEntry_InsertsRow`
-Calls the write path (`Create` with `WithOplogMessage`) and queries `oplog_entries` directly.  
+### `TestWriteOplogEntry_InsertsRow` [UNIMPLEMENTED]
+Calls `Create` with `WithOplogMessage` and queries `oplog_entries` directly.  
 Checks: exactly one row exists; `op`, `type_name`, `wrapper`, and `metadata` match the
-`OplogMessage`; `public_id` starts with `"opl_"`; `HMAC` is non-empty.
+`OplogMessage`; `PublicID` starts with `"opl_"`; `HMAC` is non-empty.
 
-### `TestWriteOplogEntry_AtomicWithParentWrite_Rollback`
+### `TestWriteOplogEntry_AtomicWithParentWrite_Rollback` [UNIMPLEMENTED]
 Calls `DoTx` with a handler that creates a `User` with `WithOplogMessage`, then returns
 an error.  
 Checks: neither the `User` row nor the `oplog_entries` row is present after rollback.
@@ -545,33 +549,36 @@ Checks: neither the `User` row nor the `oplog_entries` row is present after roll
 
 **File:** `logger_test.go`
 
-### `TestGORMLogger_LogMode_ReturnsNewLogger`
+### `TestGORMLogger_LogMode_ReturnsNewLogger` [UNIMPLEMENTED]
 Calls `LogMode(gormlogger.Info)` on a `gormLogger`.  
 Checks: returns a non-nil `gormlogger.Interface`; the original logger's level is unchanged.
 
-### `TestGORMLogger_Info_DoesNotPanic`
+### `TestGORMLogger_Info_DoesNotPanic` [UNIMPLEMENTED]
 Calls `Info(ctx, "test message", "key", "val")`.  
-Checks: does not panic; (slog output captured via a test handler if desired).
+Checks: does not panic.
 
-### `TestGORMLogger_Warn_DoesNotPanic`
+### `TestGORMLogger_Warn_DoesNotPanic` [UNIMPLEMENTED]
 Calls `Warn(ctx, "test message")`.  
 Checks: does not panic.
 
-### `TestGORMLogger_Error_DoesNotPanic`
+### `TestGORMLogger_Error_DoesNotPanic` [UNIMPLEMENTED]
 Calls `Error(ctx, "test error message")`.  
 Checks: does not panic.
 
-### `TestGORMLogger_Trace_SlowQuery_LogsWarn`
+### `TestGORMLogger_Trace_SlowQuery_LogsWarn` [UNIMPLEMENTED]
 Calls `Trace` with `fc` returning an elapsed duration exceeding `slowThreshold`.  
-Checks: the slog test handler captures exactly one `Warn`-level record with the `"slow query"` message.
+Checks: a `slog` test handler captures exactly one `Warn`-level record with the
+`"slow query"` message.
 
-### `TestGORMLogger_Trace_QueryError_LogsError`
+### `TestGORMLogger_Trace_QueryError_LogsError` [UNIMPLEMENTED]
 Calls `Trace` with `fc` returning a non-nil error.  
-Checks: the slog test handler captures exactly one `Error`-level record with the `"query error"` message.
+Checks: a `slog` test handler captures exactly one `Error`-level record with the
+`"query error"` message.
 
-### `TestGORMLogger_Trace_NormalQuery_LogsDebug`
+### `TestGORMLogger_Trace_NormalQuery_LogsDebug` [UNIMPLEMENTED]
 Calls `Trace` with a fast query and no error.  
-Checks: the slog test handler captures exactly one `Debug`-level record with the `"query"` message.
+Checks: a `slog` test handler captures exactly one `Debug`-level record with the
+`"query"` message.
 
 ---
 
@@ -579,20 +586,19 @@ Checks: the slog test handler captures exactly one `Debug`-level record with the
 
 **File:** `circuit_breaker_test.go`
 
-These tests use a simple stub implementation of `CircuitBreaker` — no external library.
+These tests use the `stubBreaker` defined in `testhelper_test.go` — no external library.
 
-### `TestCircuitBreaker_ClosedState_PassesThrough`
-Configures `WithCircuitBreaker` with a stub in `CircuitClosed` state.  
+### `TestCircuitBreaker_ClosedState_PassesThrough` [UNIMPLEMENTED]
+Configures `WithCircuitBreaker` with a `stubBreaker{Open: false}`.  
 Calls `DB.Create`.  
-Checks: `fn` is invoked; the circuit breaker's `Execute` was called once.
+Checks: `Execute` was called; the INSERT succeeds.
 
-### `TestCircuitBreaker_OpenState_ReturnsUnavailable`
-Configures `WithCircuitBreaker` with a stub in `CircuitOpen` state (Execute always returns
-a `CodeUnavailable` error without calling `fn`).  
+### `TestCircuitBreaker_OpenState_ReturnsUnavailable` [UNIMPLEMENTED]
+Configures `WithCircuitBreaker` with a `stubBreaker{Open: true}`.  
 Calls `DB.Create`.  
-Checks: returns error with code `CodeUnavailable`; the actual INSERT is never executed
-(verified by checking the row does not exist).
+Checks: returns error with code `CodeUnavailable`; the row was not inserted.
 
-### `TestCircuitBreaker_State_Observable`
-Calls `State()` on the stub in `CircuitClosed`, `CircuitHalfOpen`, and `CircuitOpen` states.  
+### `TestCircuitBreaker_State_Observable` [UNIMPLEMENTED]
+Calls `State()` on `stubBreaker` instances in `CircuitClosed`, `CircuitHalfOpen`, and
+`CircuitOpen` states.  
 Checks: `State()` returns the expected `CircuitState` constant in each case.
