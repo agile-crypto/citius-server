@@ -38,20 +38,28 @@ func (r *gormRepository) CreateKey(ctx context.Context, key *Key, initialVersion
 // ── Key metadata reads ──
 
 // GetKey retrieves a key by public ID (metadata only, no material).
-func (r *gormRepository) GetKey(ctx context.Context, id string) (*Key, error)
+func (r *gormRepository) GetKey(ctx context.Context, id string) (*Key, error) {
+	panic("Unimplemented")
+}
 
 // ListKeys returns all stored keys as full domain objects.
-func (r *gormRepository) ListKeys(ctx context.Context) ([]*Key, error)
+func (r *gormRepository) ListKeys(ctx context.Context) ([]*Key, error) {
+	panic("Unimplemented")
+}
 
 // ── Key metadata updates (lifecycle, policy) ──
 
 // UpdateKey replaces the stored key metadata. The key must already exist.
-func (r *gormRepository) UpdateKey(ctx context.Context, k *Key, opt ...Option) error
+func (r *gormRepository) UpdateKey(ctx context.Context, k *Key, opt ...Option) error {
+	panic("Unimplemented")
+}
 
 // ── Aggregate deletion ──
 
 // DeleteKey removes a key AND all its associated versions (cascade).
-func (r *gormRepository) DeleteKey(ctx context.Context, id string) error
+func (r *gormRepository) DeleteKey(ctx context.Context, id string) error {
+	panic("Unimplemented")
+}
 
 // ── Version operations (parent Key must exist) ──
 // Stores a key version. The parent key must already exist. By default,
@@ -75,10 +83,16 @@ func (r *gormRepository) DeleteKey(ctx context.Context, id string) error
 //
 // Allowed options:
 //   - withVetForWrite (optional): defaults to true
-func (r *gormRepository) AddVersion(ctx context.Context, version *Version, opt ...Option) error
+func (r *gormRepository) AddVersion(ctx context.Context, version *Version, opt ...Option) error {
+	panic("Unimplemented")
+}
 
 // GetVersion retrieves a specific version of a key by version number.
-func (r *gormRepository) GetVersion(ctx context.Context, keyID string, versionNum uint32) (*Version, error)
+func (r *gormRepository) GetVersion(ctx context.Context, keyID string, versionNum uint32) (*Version, error) {
+	panic("Unimplemented")
+}
 
 // Retrieves the current version of a key by public ID.
-func (r *gormRepository) GetCurrentVersion(ctx context.Context, keyID string) (*Version, error)
+func (r *gormRepository) GetCurrentVersion(ctx context.Context, keyID string) (*Version, error) {
+	panic("Unimplemented")
+}
