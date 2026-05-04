@@ -10,13 +10,13 @@ type TxHandler func(ctx context.Context, r Reader, w Writer) error
 // Reader abstracts the read side of a DB handle.
 // Repositories must depend on Reader, never on *gorm.DB directly.
 type Reader interface {
-	// LookupById populates dest (pointer to a GORM model) by primary key.
+	// LookupByID populates dest (pointer to a GORM model) by primary key.
 	// Returns CodeNotFound if no row matches.
 	//
 	// Applicable options:
 	//   - [WithTableName]   — override the GORM-derived table name.
 	//   - [WithWhereClause] — append an extra WHERE predicate to the lookup.
-	LookupById(ctx context.Context, dest any, id string, opt ...Option) error
+	LookupByID(ctx context.Context, dest any, id string, opt ...Option) error
 
 	// SearchWhere populates dest (pointer to a slice of GORM models) with all rows
 	// matching where/args. Returns an empty slice (not an error) when nothing matches.

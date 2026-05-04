@@ -49,12 +49,12 @@ func (s *SwapSafeDB) Escape(fn func(*gorm.DB, ...Option) error, opt ...Option) e
 	panic("not implemented")
 }
 
-// LookupById overrides the promoted [DB.LookupById], adding a read lock.
+// LookupByID overrides the promoted [DB.LookupByID], adding a read lock.
 //
 // Applicable options:
 //   - [WithTableName]   — override the GORM-derived table name.
 //   - [WithWhereClause] — append an extra WHERE predicate to the lookup.
-func (s *SwapSafeDB) LookupById(ctx context.Context, dest any, id string, opt ...Option) error {
+func (s *SwapSafeDB) Looku(ctx context.Context, dest any, id string, opt ...Option) error {
 	panic("not implemented")
 }
 

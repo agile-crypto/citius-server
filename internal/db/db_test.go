@@ -114,10 +114,10 @@ func TestDB_Migrator_ReturnsNonNil(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// §3 — LookupById / SearchWhere
+// §3 — LookupByID / SearchWhere
 // ---------------------------------------------------------------------------
 
-func TestLookupById_Found(t *testing.T) {
+func TestLookupByID_Found(t *testing.T) {
 	d := setupDB(t)
 	ctx := context.Background()
 
@@ -125,22 +125,22 @@ func TestLookupById_Found(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	var got User
-	require.NoError(t, d.LookupById(ctx, &got, u.PublicId))
-	assert.Equal(t, u.PublicId, got.PublicId)
+	require.NoError(t, d.LookupByID(ctx, &got, u.PublicID))
+	assert.Equal(t, u.PublicID, got.PublicID)
 	assert.Equal(t, "Alice", got.Name)
 	assert.Equal(t, u.Email, got.Email)
 }
 
-func TestLookupById_NotFound(t *testing.T) {
+func TestLookupByID_NotFound(t *testing.T) {
 	d := setupDB(t)
 	ctx := context.Background()
 
 	var got User
-	err := d.LookupById(ctx, &got, "usr_does_not_exist")
+	err := d.LookupByID(ctx, &got, "usr_does_not_exist")
 	require.True(t, errors.IsNotFound(err))
 }
 
-func TestLookupById_WithWhereClause_Match(t *testing.T) {
+func TestLookupByID_WithWhereClause_Match(t *testing.T) {
 	d := setupDB(t)
 	ctx := context.Background()
 
@@ -148,13 +148,13 @@ func TestLookupById_WithWhereClause_Match(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	var got User
-	err := d.LookupById(ctx, &got, u.PublicId,
+	err := d.LookupByID(ctx, &got, u.PublicID,
 		WithWhereClause("name = ?", "Alice"))
 	require.NoError(t, err)
-	assert.Equal(t, u.PublicId, got.PublicId)
+	assert.Equal(t, u.PublicID, got.PublicID)
 }
 
-func TestLookupById_WithWhereClause_Mismatch(t *testing.T) {
+func TestLookupByID_WithWhereClause_Mismatch(t *testing.T) {
 	d := setupDB(t)
 	ctx := context.Background()
 
@@ -163,7 +163,7 @@ func TestLookupById_WithWhereClause_Mismatch(t *testing.T) {
 
 	// Correct PK but wrong name in the extra predicate — must be not-found.
 	var got User
-	err := d.LookupById(ctx, &got, u.PublicId,
+	err := d.LookupByID(ctx, &got, u.PublicID,
 		WithWhereClause("name = ?", "NotAlice"))
 	require.True(t, errors.IsNotFound(err))
 }
@@ -219,7 +219,7 @@ func TestCreate_InsertsRow(t *testing.T) {
 	u := newUser("Alice")
 	require.NoError(t, d.Create(ctx, u))
 
-	got := requireUser(t, d, u.PublicId)
+	got := requireUser(t, d, u.PublicID)
 	assert.Equal(t, "Alice", got.Name)
 	assert.Equal(t, u.Email, got.Email)
 }
@@ -248,7 +248,7 @@ func TestCreate_WithBeforeWrite_AbortOnError(t *testing.T) {
 
 	// Create must fail and the row must not have been written.
 	require.Error(t, err)
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 }
 
 func TestCreate_WithBeforeWrite_CalledOnSuccess(t *testing.T) {
@@ -302,11 +302,11 @@ func TestCreate_VetForWrite_CalledAndRejectsInvalid(t *testing.T) {
 	ctx := context.Background()
 
 	// User with an empty Name — VetForWrite rejects it.
-	u := &User{PublicId: "usr_invalid_vet"}
+	u := &User{PublicID: "usr_invalid_vet"}
 
 	err := d.Create(ctx, u)
 	require.True(t, errors.IsInvalidArgument(err))
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 }
 
 func TestCreate_WithSkipVetForWrite(t *testing.T) {
@@ -351,8 +351,8 @@ func TestCreate_WithOplogMessage_WritesOplogEntry(t *testing.T) {
 	assert.Equal(t, "User", e.TypeName)
 	assert.Equal(t, "testWrapper", e.Wrapper)
 	assert.NotEmpty(t, e.HMAC)
-	assert.True(t, len(e.PublicId) > 4,
-		"PublicId must be a non-empty prefixed ULID, got %q", e.PublicId)
+	assert.True(t, len(e.PublicID) > 4,
+		"PublicID must be a non-empty prefixed ULID, got %q", e.PublicID)
 
 	// The HMAC must pass verification.
 	require.NoError(t, VerifyOplogEntry(ctx, &e, oplogKey))
@@ -380,11 +380,11 @@ func TestCreate_WithTableName_OverridesTable(t *testing.T) {
 	var altRow User
 	require.NoError(t,
 		d.underlying.Table("alt_users").
-			Where("public_id = ?", u.PublicId).First(&altRow).Error)
+			Where("public_id = ?", u.PublicID).First(&altRow).Error)
 	assert.Equal(t, "Alt-Alice", altRow.Name)
 
 	// Row must NOT appear in the normal users table.
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +401,7 @@ func TestUpdate_ModifiesRow(t *testing.T) {
 	u.Name = "Alicia"
 	require.NoError(t, d.Update(ctx, u))
 
-	got := requireUser(t, d, u.PublicId)
+	got := requireUser(t, d, u.PublicID)
 	assert.Equal(t, "Alicia", got.Name)
 }
 
@@ -427,7 +427,7 @@ func TestUpdate_WithColumns_RestrictsUpdate(t *testing.T) {
 	u.Email = "bob@changed.com"
 	require.NoError(t, d.Update(ctx, u, WithColumns("name")))
 
-	got := requireUser(t, d, u.PublicId)
+	got := requireUser(t, d, u.PublicID)
 	assert.Equal(t, "Bob", got.Name)
 	assert.Equal(t, "alice@original.com", got.Email,
 		"email must not change when WithColumns restricts the UPDATE to name only")
@@ -444,7 +444,7 @@ func TestUpdate_WithWhereClause_MatchingVersion(t *testing.T) {
 	u.Version = 2
 	require.NoError(t, d.Update(ctx, u, WithWhereClause("version = ?", 1)))
 
-	got := requireUser(t, d, u.PublicId)
+	got := requireUser(t, d, u.PublicID)
 	assert.Equal(t, 2, got.Version)
 }
 
@@ -475,7 +475,7 @@ func TestUpdate_WithBeforeWrite_AbortOnError(t *testing.T) {
 		WithBeforeWrite(func(any) error { return stderrors.New("hook abort") }))
 	require.Error(t, err)
 
-	got := requireUser(t, d, u.PublicId)
+	got := requireUser(t, d, u.PublicID)
 	assert.Equal(t, originalName, got.Name,
 		"row must be unchanged when BeforeWrite aborts the UPDATE")
 }
@@ -528,7 +528,7 @@ func TestDelete_RemovesRow(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	require.NoError(t, d.Delete(ctx, u))
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 }
 
 func TestDelete_NotFound(t *testing.T) {
@@ -552,7 +552,7 @@ func TestDelete_WithBeforeWrite_AbortOnError(t *testing.T) {
 	require.Error(t, err)
 
 	// Row must still exist because the DELETE was aborted.
-	requireUser(t, d, u.PublicId)
+	requireUser(t, d, u.PublicID)
 }
 
 func TestDelete_WithAfterWrite_CalledOnSuccess(t *testing.T) {
@@ -653,7 +653,7 @@ func TestDoTx_Commit(t *testing.T) {
 	require.NoError(t, err)
 
 	// Row must be visible outside the transaction after commit.
-	requireUser(t, d, u.PublicId)
+	requireUser(t, d, u.PublicID)
 }
 
 func TestDoTx_Rollback_HandlerError(t *testing.T) {
@@ -672,7 +672,7 @@ func TestDoTx_Rollback_HandlerError(t *testing.T) {
 
 	require.Error(t, err)
 	// The row must NOT be visible — the transaction was rolled back.
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 }
 
 func TestDoTx_MultipleWrites_Atomic(t *testing.T) {
@@ -691,10 +691,10 @@ func TestDoTx_MultipleWrites_Atomic(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	requireUser(t, d, u.PublicId)
+	requireUser(t, d, u.PublicID)
 
 	var roles []Role
-	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicId).Find(&roles).Error)
+	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicID).Find(&roles).Error)
 	assert.Len(t, roles, 1)
 }
 
@@ -712,10 +712,10 @@ func TestDoTx_MultipleWrites_Atomic_Rollback(t *testing.T) {
 		return stderrors.New("rollback")
 	})
 
-	requireUserGone(t, d, u.PublicId)
+	requireUserGone(t, d, u.PublicID)
 
 	var roles []Role
-	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicId).Find(&roles).Error)
+	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicID).Find(&roles).Error)
 	assert.Empty(t, roles)
 }
 
@@ -732,7 +732,7 @@ func TestDoTx_HandlerReceivesTransactionalReaderWriter(t *testing.T) {
 		}
 		// The uncommitted row must be visible to reads within the same transaction.
 		var got User
-		if err := r.LookupById(ctx, &got, u.PublicId); err != nil {
+		if err := r.LookupByID(ctx, &got, u.PublicID); err != nil {
 			return fmt.Errorf("intra-transaction read failed: %w", err)
 		}
 		if got.Name != u.Name {
@@ -766,7 +766,7 @@ func TestDoTx_RetryOnRetryableError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), calls.Load(),
 		"handler must be called twice: once returning the retryable error, once succeeding")
-	requireUser(t, d, u.PublicId)
+	requireUser(t, d, u.PublicID)
 }
 
 func TestDoTx_ExhaustsRetryLimit(t *testing.T) {

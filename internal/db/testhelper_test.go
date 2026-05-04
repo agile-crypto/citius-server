@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	gormSQLite "gorm.io/driver/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.ibm.com/citius/citius-server/internal/core"
@@ -36,7 +36,7 @@ import (
 // User is a simple GORM model used exclusively by tests in this package.
 // The primary key is a prefixed ULID (e.g. "usr_01HX...") set by the caller.
 type User struct {
-	PublicId  string    `gorm:"primaryKey;not null;type:text"     json:"public_id"`
+	PublicID  string    `gorm:"primaryKey;not null;type:text"     json:"public_id"`
 	Name      string    `gorm:"not null;type:text"                json:"name"`
 	Email     string    `gorm:"type:text"                         json:"email"`
 	Version   int       `gorm:"not null;default:1"                json:"version"`
@@ -57,7 +57,7 @@ func (u *User) VetForWrite(_ context.Context, op core.WriteOp) error {
 
 // Role is a simple GORM model used exclusively by tests in this package.
 type Role struct {
-	PublicId  string    `gorm:"primaryKey;not null;type:text" json:"public_id"`
+	PublicID  string    `gorm:"primaryKey;not null;type:text" json:"public_id"`
 	Name      string    `gorm:"not null;type:text"            json:"name"`
 	CreatedAt time.Time `gorm:"not null;autoCreateTime"       json:"created_at"`
 	UpdatedAt time.Time `gorm:"not null;autoUpdateTime"       json:"updated_at"`
@@ -95,7 +95,7 @@ func setupDB(t *testing.T, opt ...Option) *DB {
 	safeName := strings.NewReplacer("/", "_", " ", "_", ":", "_").Replace(t.Name())
 	dbPath := filepath.Join(testdbDir, safeName+".db")
 
-	d, err := New(context.Background(), gormSQLite.Open(dbPath), opt...)
+	d, err := New(context.Background(), sqlite.Open(dbPath), opt...)
 	if err != nil {
 		t.Fatalf("setupDB: db.New: %v", err)
 	}
@@ -132,7 +132,7 @@ func openRawGORM(t *testing.T, label string) *gorm.DB {
 	safeName := strings.NewReplacer("/", "_", " ", "_", ":", "_").Replace(t.Name())
 	dbPath := filepath.Join(testdbDir, safeName+"_"+label+".db")
 
-	g, err := gorm.Open(gormSQLite.Open(dbPath), &gorm.Config{})
+	g, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("openRawGORM: %v", err)
 	}
@@ -154,7 +154,7 @@ func openRawGORM(t *testing.T, label string) *gorm.DB {
 // Email defaults to name + "@example.com".
 func newUser(name string) *User {
 	return &User{
-		PublicId: core.NewID("usr_"),
+		PublicID: core.NewID("usr_"),
 		Name:     name,
 		Email:    name + "@example.com",
 		Version:  1,
@@ -164,7 +164,7 @@ func newUser(name string) *User {
 // newRole returns a *Role with a generated primary key and the given name.
 func newRole(name string) *Role {
 	return &Role{
-		PublicId: core.NewID("rol_"),
+		PublicID: core.NewID("rol_"),
 		Name:     name,
 	}
 }
@@ -195,7 +195,7 @@ func mustCreateRole(t *testing.T, w Writer, r *Role) {
 func requireUser(t *testing.T, r Reader, id string) *User {
 	t.Helper()
 	var u User
-	require.NoError(t, r.LookupById(context.Background(), &u, id), "requireUser lookup")
+	require.NoError(t, r.LookupByID(context.Background(), &u, id), "requireUser lookup")
 	return &u
 }
 
@@ -203,7 +203,7 @@ func requireUser(t *testing.T, r Reader, id string) *User {
 func requireUserGone(t *testing.T, r Reader, id string) {
 	t.Helper()
 	var u User
-	err := r.LookupById(context.Background(), &u, id)
+	err := r.LookupByID(context.Background(), &u, id)
 	require.Error(t, err, "requireUserGone: expected not-found error")
 }
 

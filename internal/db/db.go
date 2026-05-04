@@ -69,12 +69,12 @@ func (db *DB) Migrator() *Migrator { panic("not implemented") }
 // Close closes the underlying sql.DB, releasing all idle connections.
 func (db *DB) Close() error { panic("not implemented") }
 
-// LookupById implements [Reader]. It populates dest by primary key.
+// LookupByID implements [Reader]. It populates dest by primary key.
 //
 // Applicable options:
 //   - [WithTableName]   — override the GORM-derived table name.
 //   - [WithWhereClause] — append an extra WHERE predicate to the lookup.
-func (db *DB) LookupById(ctx context.Context, dest any, id string, opt ...Option) error {
+func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option) error {
 	panic("not implemented")
 }
 
