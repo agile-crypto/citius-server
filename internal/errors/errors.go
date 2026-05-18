@@ -37,31 +37,22 @@ func New(_ context.Context, op Op, code Code, msg string, args ...any) *Error {
 // Wrap wraps an existing error, inheriting its Code if it is an *Error.
 // Available options: WithCode to override the inherited Code.
 // Returns nil if err is nil.
-<<<<<<< HEAD
 func Wrap(_ context.Context, op Op, err error, opts ...Option) *Error {
-=======
-func Wrap(_ context.Context, op Op, err error, opt ...Option) *Error {
->>>>>>> 6529922 (add options for errors + add WithCode option for error wrapping)
 	if err == nil {
 		return nil
 	}
-	opts := getOpts(opt...)
+	opt := getOpts(opts...)
 	code := CodeInternal
 	var e *Error
 	if As(err, &e) {
 		code = e.Code
 	}
-<<<<<<< HEAD
-	o := getOpts(opts)
-	return &Error{Op: op, Code: code, Message: o.withMessage, Wrapped: err}
-=======
 
 	// priority given to option
-	if opts.withCode != CodeUnknown {
-		code = opts.withCode
+	if opt.withCode != CodeUnknown {
+		code = opt.withCode
 	}
-	return &Error{Op: op, Code: code, Wrapped: err}
->>>>>>> 6529922 (add options for errors + add WithCode option for error wrapping)
+	return &Error{Op: op, Code: code, Wrapped: err, Message: opt.withMessage}
 }
 
 // Error implements the error interface.
