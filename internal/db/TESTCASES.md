@@ -313,37 +313,80 @@ Checks: `DoTx` succeeds; each inter-attempt delay does not exceed Cap + scheduli
 
 **File:** `swap_safe_db_test.go`
 
-### `TestNewSwapSafe_WrapsDB` [UNIMPLEMENTED]
+### Concurrency test technique — closed channels as broadcast signals
+
+The locking tests (`TestSwapSafeDB_Swap_BlocksUntilInFlightComplete`,
+`TestSwapSafeDB_Escape_HoldsReadLock`) coordinate goroutines using `chan struct{}`
+channels that are **closed** rather than sent to.
+
+In Go, receiving from a closed channel returns immediately with the zero value.
+This makes `close(ch)` a **perfect broadcast**: every goroutine currently blocked
+on `<-ch` — and every goroutine that blocks on `<-ch` in the future — is unblocked
+at once, with no data allocation and no risk of a missed send.
+
+A single send (`ch <- struct{}{}`) would only unblock one receiver and would
+require careful buffering to avoid a deadlock if no receiver is ready yet.
+`close` removes both concerns and makes the intent explicit: this is a
+**one-time event**, not a data stream.
+
+Each test uses two channels to implement a three-party handshake:
+
+```
+test goroutine          Escape goroutine          Swap goroutine
+     |                        |                        |
+     |   go Escape(fn) ------>|                        |
+     |                        | fn starts              |
+     |                        | close(fnStarted)       |
+     <-fnStarted  <---------- |                        |
+     |                        | blocked on <-fnRelease |
+     |   go Swap() ---------------------------------->  |
+     |                        |                    blocked on Lock()
+     | time.After(50ms) OK    |                        |
+     | close(fnRelease) ----> |                        |
+     |                        | fn returns             |
+     |                        | RUnlock() -----------> |
+     |                        |                    Lock() acquired
+     <-escapeDone <---------- |                        |
+     <-swapDone  <--------------------------------------|
+```
+
+| Channel | Closed by | Waited on by | Meaning |
+|---|---|---|---|
+| `fnStarted` / `escapeStarted` | Escape goroutine | test goroutine | "read lock is now held" |
+| `fnRelease` / `holdEscape` | test goroutine | Escape goroutine | "you may return from fn" |
+| `escapeDone` / `swapDone` | each goroutine (via `defer close`) | test goroutine | "goroutine has exited" |
+
+### `TestNewSwapSafe_WrapsDB` [IMPLEMENTED]
 Calls `NewSwapSafe(db)`.  
 Checks: returned pointer is non-nil; implements `ReadWriter`.
 
-### `TestSwapSafeDB_Swap_ReplacesConnection` [UNIMPLEMENTED]
+### `TestSwapSafeDB_Swap_ReplacesConnection` [IMPLEMENTED]
 Opens two `*DB` instances against different SQLite files. Wraps the first in `SwapSafeDB`,
 calls `Swap(ctx, db2.underlying)`.  
 Checks: subsequent `LookupByID` calls resolve against the second connection.
 
-### `TestSwapSafeDB_Swap_NilNewDB_Error` [UNIMPLEMENTED]
+### `TestSwapSafeDB_Swap_NilNewDB_Error` [IMPLEMENTED]
 Calls `Swap(ctx, nil)`.  
 Checks: returns error satisfying `errors.IsInvalidArgument`.
 
-### `TestSwapSafeDB_Swap_ClosesOldConnection` [UNIMPLEMENTED]
+### `TestSwapSafeDB_Swap_ClosesOldConnection` [IMPLEMENTED]
 After a successful `Swap`, pings the old raw connection.  
 Checks: the old connection is closed.
 
-### `TestSwapSafeDB_Swap_BlocksUntilInFlightComplete` [UNIMPLEMENTED]
+### `TestSwapSafeDB_Swap_BlocksUntilInFlightComplete` [IMPLEMENTED]
 Starts a long-running read in a goroutine. Concurrently calls `Swap`.  
 Checks: `Swap` does not complete until the read goroutine releases its read lock;
 no data race under `go test -race`.
 
-### `TestSwapSafeDB_ConcurrentReads_NoRace` [UNIMPLEMENTED]
+### `TestSwapSafeDB_ConcurrentReads_NoRace` [IMPLEMENTED]
 Launches 50 goroutines all calling `LookupByID` concurrently on a `SwapSafeDB`.  
 Checks: all reads succeed without a data race (`go test -race`).
 
-### `TestSwapSafeDB_Escape_HoldsReadLock` [UNIMPLEMENTED]
+### `TestSwapSafeDB_Escape_HoldsReadLock` [IMPLEMENTED]
 Calls `Escape` on a `SwapSafeDB` while concurrently calling `Swap`.  
 Checks: `Swap` waits for `Escape`'s fn to finish; no data race.
 
-### `TestSwapSafeDB_DelegatesAllMethods` [UNIMPLEMENTED]
+### `TestSwapSafeDB_DelegatesAllMethods` [IMPLEMENTED]
 Exercises `LookupByID`, `SearchWhere`, `Create`, `Update`, `Delete`, `DeleteWhere`,
 `DoTx` via the `SwapSafeDB` wrapper.  
 Checks: each method produces identical semantics to calling the underlying `*DB` directly.

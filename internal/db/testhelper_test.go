@@ -121,6 +121,7 @@ func setupSwapSafeDB(t *testing.T, opt ...Option) *SwapSafeDB {
 }
 
 // openRawGORM opens a raw *gorm.DB (not a *db.DB) against an independent SQLite file.
+// SQLite filename is obtained by merging the test name with the given label.
 // Useful for Swap tests that need a second connection.
 func openRawGORM(t *testing.T, label string) *gorm.DB {
 	t.Helper()

@@ -54,7 +54,7 @@ func (s *SwapSafeDB) Escape(fn func(*gorm.DB, ...Option) error, opt ...Option) e
 // Applicable options:
 //   - [WithTableName]   — override the GORM-derived table name.
 //   - [WithWhereClause] — append an extra WHERE predicate to the lookup.
-func (s *SwapSafeDB) Looku(ctx context.Context, dest any, id string, opt ...Option) error {
+func (s *SwapSafeDB) LookupByID(ctx context.Context, dest any, id string, opt ...Option) error {
 	panic("not implemented")
 }
 
