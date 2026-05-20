@@ -50,7 +50,7 @@ func TestSwapSafeDB_Swap_ReplacesConnection(t *testing.T) {
 
 	// LookupByID must now succeed using the DB2 connection.
 	var got User
-	err := s.LookupByID(ctx, &got, u.PublicID)
+	err := s.LookupByID(ctx, &got, u.PublicId)
 	require.NoError(t, err, "LookupByID should resolve against the new connection after Swap")
 	assert.Equal(t, u.Name, got.Name)
 }
@@ -103,7 +103,7 @@ func TestSwapSafeDB_Swap_BlocksUntilInFlightComplete(t *testing.T) {
 	g2 := openRawGORM(t, "swap-block")
 
 	// Channels used to control the long-running Escape fn.
-	holdEscape := make(chan struct{})  // close to let Escape fn proceed
+	holdEscape := make(chan struct{})    // close to let Escape fn proceed
 	escapeStarted := make(chan struct{}) // closed when Escape fn begins executing
 
 	// Start a goroutine that holds a read lock inside Escape.
@@ -170,7 +170,7 @@ func TestSwapSafeDB_ConcurrentReads_NoRace(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			var got User
-			errs[idx] = s.LookupByID(ctx, &got, u.PublicID)
+			errs[idx] = s.LookupByID(ctx, &got, u.PublicId)
 		}(i)
 	}
 
@@ -256,7 +256,7 @@ func TestSwapSafeDB_DelegatesAllMethods(t *testing.T) {
 
 	// --- LookupByID ---
 	var got User
-	err = s.LookupByID(ctx, &got, u.PublicID)
+	err = s.LookupByID(ctx, &got, u.PublicId)
 	require.NoError(t, err, "LookupByID via SwapSafeDB")
 	assert.Equal(t, u.Name, got.Name)
 
@@ -271,7 +271,7 @@ func TestSwapSafeDB_DelegatesAllMethods(t *testing.T) {
 	err = s.Update(ctx, &got)
 	require.NoError(t, err, "Update via SwapSafeDB")
 	var updated User
-	require.NoError(t, s.LookupByID(ctx, &updated, u.PublicID))
+	require.NoError(t, s.LookupByID(ctx, &updated, u.PublicId))
 	assert.Equal(t, "DelegateUserUpdated", updated.Name)
 
 	// --- DeleteWhere ---
@@ -295,7 +295,7 @@ func TestSwapSafeDB_DelegatesAllMethods(t *testing.T) {
 	err = s.Delete(ctx, &updated)
 	require.NoError(t, err, "Delete via SwapSafeDB")
 	var gone User
-	err = s.LookupByID(ctx, &gone, u.PublicID)
+	err = s.LookupByID(ctx, &gone, u.PublicId)
 	require.True(t, errors.IsNotFound(err), "user must be gone after Delete")
 
 	// --- DoTx ---
@@ -306,6 +306,6 @@ func TestSwapSafeDB_DelegatesAllMethods(t *testing.T) {
 	require.NoError(t, err, "DoTx via SwapSafeDB")
 
 	var txGot User
-	require.NoError(t, s.LookupByID(ctx, &txGot, txUser.PublicID))
+	require.NoError(t, s.LookupByID(ctx, &txGot, txUser.PublicId))
 	assert.Equal(t, "TxUser", txGot.Name)
 }

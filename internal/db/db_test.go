@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	stderrors "errors"
 	"fmt"
 	"sync/atomic"
@@ -10,10 +12,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
-	"github.ibm.com/citius/citius-server/internal/core"
 	"github.ibm.com/citius/citius-server/internal/errors"
+
+	pbs "github.ibm.com/citius/citius-server/gen/go/messages"
 )
 
 // ---------------------------------------------------------------------------
@@ -31,9 +35,28 @@ type testRetryableErr struct{}
 
 func (testRetryableErr) Error() string { return "database is locked" }
 
+var oplogKeyID = "oplog-key"
+
 // oplogKey is the HMAC-SHA256 signing key used in oplog-related tests.
 // Must be exactly 32 bytes so it is a valid HMAC-SHA256 key.
-var oplogKey = []byte("test-oplog-hmac-key-32-bytes!!!!")
+var oplogKey = []byte("this-is-a-test-oplog-key-32-bytes!")
+
+// mac and verify function for tests
+func macFn(_ context.Context, keyID string, data []byte) ([]byte, error) {
+	if keyID != oplogKeyID {
+		return nil, fmt.Errorf("unexpected keyID: %s", keyID)
+	}
+	// Testing uses HMAC-SHA256
+	return hmac.New(sha256.New, oplogKey).Sum(data), nil
+}
+
+func verifyMacFn(_ context.Context, keyID string, data []byte, mac []byte) (bool, error) {
+	if keyID != oplogKeyID {
+		return false, fmt.Errorf("unexpected keyID: %s", keyID)
+	}
+	expectedMac := hmac.New(sha256.New, oplogKey).Sum(data)
+	return hmac.Equal(mac, expectedMac), nil
+}
 
 // ---------------------------------------------------------------------------
 // §2 — DB construction and lifecycle
@@ -125,8 +148,8 @@ func TestLookupByID_Found(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	var got User
-	require.NoError(t, d.LookupByID(ctx, &got, u.PublicID))
-	assert.Equal(t, u.PublicID, got.PublicID)
+	require.NoError(t, d.LookupByID(ctx, &got, u.PublicId))
+	assert.Equal(t, u.PublicId, got.PublicId)
 	assert.Equal(t, "Alice", got.Name)
 	assert.Equal(t, u.Email, got.Email)
 }
@@ -148,10 +171,10 @@ func TestLookupByID_WithWhereClause_Match(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	var got User
-	err := d.LookupByID(ctx, &got, u.PublicID,
+	err := d.LookupByID(ctx, &got, u.PublicId,
 		WithWhereClause("name = ?", "Alice"))
 	require.NoError(t, err)
-	assert.Equal(t, u.PublicID, got.PublicID)
+	assert.Equal(t, u.PublicId, got.PublicId)
 }
 
 func TestLookupByID_WithWhereClause_Mismatch(t *testing.T) {
@@ -163,7 +186,7 @@ func TestLookupByID_WithWhereClause_Mismatch(t *testing.T) {
 
 	// Correct PK but wrong name in the extra predicate — must be not-found.
 	var got User
-	err := d.LookupByID(ctx, &got, u.PublicID,
+	err := d.LookupByID(ctx, &got, u.PublicId,
 		WithWhereClause("name = ?", "NotAlice"))
 	require.True(t, errors.IsNotFound(err))
 }
@@ -219,7 +242,7 @@ func TestCreate_InsertsRow(t *testing.T) {
 	u := newUser("Alice")
 	require.NoError(t, d.Create(ctx, u))
 
-	got := requireUser(t, d, u.PublicID)
+	got := requireUser(t, d, u.PublicId)
 	assert.Equal(t, "Alice", got.Name)
 	assert.Equal(t, u.Email, got.Email)
 }
@@ -248,7 +271,7 @@ func TestCreate_WithBeforeWrite_AbortOnError(t *testing.T) {
 
 	// Create must fail and the row must not have been written.
 	require.Error(t, err)
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 }
 
 func TestCreate_WithBeforeWrite_CalledOnSuccess(t *testing.T) {
@@ -302,11 +325,12 @@ func TestCreate_VetForWrite_CalledAndRejectsInvalid(t *testing.T) {
 	ctx := context.Background()
 
 	// User with an empty Name — VetForWrite rejects it.
-	u := &User{PublicID: "usr_invalid_vet"}
+	u := &User{}
+	u.PublicId = "usr_invalid_vet"
 
 	err := d.Create(ctx, u)
 	require.True(t, errors.IsInvalidArgument(err))
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 }
 
 func TestCreate_WithSkipVetForWrite(t *testing.T) {
@@ -328,34 +352,96 @@ func TestCreate_WithSkipVetForWrite(t *testing.T) {
 		"Create must succeed when WithSkipVetForWrite is set")
 }
 
-func TestCreate_WithOplogMessage_WritesOplogEntry(t *testing.T) {
-	d := setupDB(t, WithOplogKey(oplogKey))
+func TestCreate_WithOperation_FillsOperationCorrectly(t *testing.T) {
+	d := setupDB(t)
 	ctx := context.Background()
 
 	u := newUser("Alice")
-	require.NoError(t, d.Create(ctx, u, WithOplogMessage(&OplogMessage{
-		Op:       core.OpCreate,
-		TypeName: "User",
-		Wrapper:  "testWrapper",
-		Metadata: map[string]string{"actor": "test-runner"},
-	})))
+	op := &pbs.Operation{}
+	require.NoError(t, d.Create(ctx, u, WithOperation(op)))
 
-	// Query oplog_entries directly via the underlying handle.
-	var entries []OplogEntry
-	require.NoError(t,
-		d.underlying.Where("type_name = ?", "User").Find(&entries).Error)
-	require.Len(t, entries, 1, "expected exactly one oplog entry")
+	require.Equal(t, pbs.OpType_OP_TYPE_CREATE, op.OpType)
+	require.Equal(t, u.TableName(), op.TypeName)
+	userProto, err := proto.Marshal(u)
+	require.NoError(t, err)
+	require.Equal(t, userProto, op.Value)
+}
 
-	e := entries[0]
-	assert.Equal(t, "create", e.Op)
-	assert.Equal(t, "User", e.TypeName)
-	assert.Equal(t, "testWrapper", e.Wrapper)
-	assert.NotEmpty(t, e.HMAC)
-	assert.True(t, len(e.PublicID) > 4,
-		"PublicID must be a non-empty prefixed ULID, got %q", e.PublicID)
+func TestCreate_WithOplog_WritesOplogEntry(t *testing.T) {
+	var testCases = []struct {
+		name       string
+		opts       []Option
+		domain     string
+		exepectErr bool
+	}{
+		{
+			name:       "WithOplogKeyID and WithMacFn succeeds",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: false,
+		},
+		{
+			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
+			opts:       []Option{WithOplogKeyID(oplogKeyID)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "Missing OplogKeyID fails",
+			opts:       []Option{WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "WithDomain sets the domain of the OplogEntry",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "testdomain",
+			exepectErr: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setupDB(t)
+			ctx := context.Background()
 
-	// The HMAC must pass verification.
-	require.NoError(t, VerifyOplogEntry(ctx, &e, oplogKey))
+			u := newUser("Alice")
+			opts := append([]Option{WithOplog()}, tc.opts...)
+			if tc.domain != "" {
+				opts = append(opts, WithDomain(tc.domain))
+			}
+			err := d.Create(ctx, u, opts...)
+			if tc.exepectErr {
+				require.Error(t, err, "Create must fail when oplog options are incomplete/invalid")
+				return
+			}
+			require.NoError(t, err, "Create must succeed when oplog options are valid")
+
+			var entries []OplogEntry
+			require.NoError(t, d.underlying.Find(&entries).Error)
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			// Domain should match
+			opts = append(opts, WithVerifyFn(verifyMacFn))
+			if tc.domain != "" {
+				require.Equal(t, tc.domain, entry.Domain)
+			} else {
+				require.Equal(t, DefaultDomain, entry.Domain)
+			}
+			// Mac should verify correctly
+			err = entry.verifyMAC(ctx, opts...)
+			require.NoError(t, err, "OplogEntry MAC must verify correctly")
+
+			// Operations content should match
+			ops := &pbs.Operations{}
+			require.NoError(t, proto.Unmarshal(entry.Operations, ops), "OplogEntry operations must unmarshal correctly")
+			require.Len(t, ops.Ops, 1, "OplogEntry must contain exactly one operation")
+			assert.Equal(t, pbs.OpType_OP_TYPE_CREATE, ops.Ops[0].OpType)
+			assert.Equal(t, u.TableName(), ops.Ops[0].TypeName)
+			userProto, err := proto.Marshal(u)
+			require.NoError(t, err)
+			assert.Equal(t, userProto, ops.Ops[0].Value)
+		})
+	}
 }
 
 func TestCreate_WithTableName_OverridesTable(t *testing.T) {
@@ -380,11 +466,11 @@ func TestCreate_WithTableName_OverridesTable(t *testing.T) {
 	var altRow User
 	require.NoError(t,
 		d.underlying.Table("alt_users").
-			Where("public_id = ?", u.PublicID).First(&altRow).Error)
+			Where("public_id = ?", u.PublicId).First(&altRow).Error)
 	assert.Equal(t, "Alt-Alice", altRow.Name)
 
 	// Row must NOT appear in the normal users table.
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +487,7 @@ func TestUpdate_ModifiesRow(t *testing.T) {
 	u.Name = "Alicia"
 	require.NoError(t, d.Update(ctx, u))
 
-	got := requireUser(t, d, u.PublicID)
+	got := requireUser(t, d, u.PublicId)
 	assert.Equal(t, "Alicia", got.Name)
 }
 
@@ -427,7 +513,7 @@ func TestUpdate_WithColumns_RestrictsUpdate(t *testing.T) {
 	u.Email = "bob@changed.com"
 	require.NoError(t, d.Update(ctx, u, WithColumns("name")))
 
-	got := requireUser(t, d, u.PublicID)
+	got := requireUser(t, d, u.PublicId)
 	assert.Equal(t, "Bob", got.Name)
 	assert.Equal(t, "alice@original.com", got.Email,
 		"email must not change when WithColumns restricts the UPDATE to name only")
@@ -444,7 +530,7 @@ func TestUpdate_WithWhereClause_MatchingVersion(t *testing.T) {
 	u.Version = 2
 	require.NoError(t, d.Update(ctx, u, WithWhereClause("version = ?", 1)))
 
-	got := requireUser(t, d, u.PublicID)
+	got := requireUser(t, d, u.PublicId)
 	assert.Equal(t, 2, got.Version)
 }
 
@@ -475,7 +561,7 @@ func TestUpdate_WithBeforeWrite_AbortOnError(t *testing.T) {
 		WithBeforeWrite(func(any) error { return stderrors.New("hook abort") }))
 	require.Error(t, err)
 
-	got := requireUser(t, d, u.PublicID)
+	got := requireUser(t, d, u.PublicId)
 	assert.Equal(t, originalName, got.Name,
 		"row must be unchanged when BeforeWrite aborts the UPDATE")
 }
@@ -495,25 +581,88 @@ func TestUpdate_WithAfterWrite_CalledOnSuccess(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestUpdate_WithOplogMessage_WritesOplogEntry(t *testing.T) {
-	d := setupDB(t, WithOplogKey(oplogKey))
-	ctx := context.Background()
+func TestUpdate_WithOperation_FillsOperationCorrectly(t *testing.T) {
+	t.Fail()
+}
+func TestUpdate_WithOplog_WritesOplogEntry(t *testing.T) {
+	var testCases = []struct {
+		name       string
+		opts       []Option
+		domain     string
+		exepectErr bool
+	}{
+		{
+			name:       "WithOplogKeyID and WithMacFn succeeds",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: false,
+		},
+		{
+			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
+			opts:       []Option{WithOplogKeyID(oplogKeyID)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "Missing OplogKeyID fails",
+			opts:       []Option{WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "WithDomain sets the domain of the OplogEntry",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "testdomain",
+			exepectErr: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setupDB(t)
+			ctx := context.Background()
 
-	u := newUser("Alice")
-	mustCreateUser(t, d, u)
+			u := newUser("Alice")
+			mustCreateUser(t, d, u)
 
-	u.Name = "Alicia"
-	require.NoError(t, d.Update(ctx, u, WithOplogMessage(&OplogMessage{
-		Op:       core.OpUpdate,
-		TypeName: "User",
-		Wrapper:  "testWrapper",
-	})))
+			opts := append([]Option{WithOplog()}, tc.opts...)
+			if tc.domain != "" {
+				// Add expected domain as option
+				opts = append(opts, WithDomain(tc.domain))
+			}
+			u.Name = "Alicia"
+			err := d.Update(ctx, u, opts...)
+			if tc.exepectErr {
+				require.Error(t, err, "Update must fail when oplog options are incomplete/invalid")
+				return
+			}
+			require.NoError(t, err, "Update must succeed when oplog options are valid")
 
-	var entries []OplogEntry
-	require.NoError(t, d.underlying.Where("op = ?", "update").Find(&entries).Error)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "update", entries[0].Op)
-	require.NoError(t, VerifyOplogEntry(ctx, &entries[0], oplogKey))
+			var entries []OplogEntry
+			require.NoError(t, d.underlying.Find(&entries).Error)
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			// Domain should match
+			opts = append(opts, WithVerifyFn(verifyMacFn))
+			if tc.domain != "" {
+				require.Equal(t, tc.domain, entry.Domain)
+			} else {
+				require.Equal(t, DefaultDomain, entry.Domain)
+			}
+			// Mac should verify correctly
+			err = entry.verifyMAC(ctx, opts...)
+			require.NoError(t, err, "OplogEntry MAC must verify correctly")
+
+			// Operations content should match
+			ops := &pbs.Operations{}
+			require.NoError(t, proto.Unmarshal(entry.Operations, ops), "OplogEntry operations must unmarshal correctly")
+			require.Len(t, ops.Ops, 1, "OplogEntry must contain exactly one operation")
+			assert.Equal(t, pbs.OpType_OP_TYPE_UPDATE, ops.Ops[0].OpType)
+			assert.Equal(t, u.TableName(), ops.Ops[0].TypeName)
+			userProto, err := proto.Marshal(u)
+			require.NoError(t, err)
+			assert.Equal(t, userProto, ops.Ops[0].Value)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +677,7 @@ func TestDelete_RemovesRow(t *testing.T) {
 	mustCreateUser(t, d, u)
 
 	require.NoError(t, d.Delete(ctx, u))
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 }
 
 func TestDelete_NotFound(t *testing.T) {
@@ -552,7 +701,7 @@ func TestDelete_WithBeforeWrite_AbortOnError(t *testing.T) {
 	require.Error(t, err)
 
 	// Row must still exist because the DELETE was aborted.
-	requireUser(t, d, u.PublicID)
+	requireUser(t, d, u.PublicId)
 }
 
 func TestDelete_WithAfterWrite_CalledOnSuccess(t *testing.T) {
@@ -569,24 +718,85 @@ func TestDelete_WithAfterWrite_CalledOnSuccess(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestDelete_WithOplogMessage_WritesOplogEntry(t *testing.T) {
-	d := setupDB(t, WithOplogKey(oplogKey))
-	ctx := context.Background()
+func TestDelete_WithOplog_WritesOplogEntry(t *testing.T) {
+	var testCases = []struct {
+		name       string
+		opts       []Option
+		domain     string
+		exepectErr bool
+	}{
+		{
+			name:       "WithOplogKeyID and WithMacFn succeeds",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: false,
+		},
+		{
+			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
+			opts:       []Option{WithOplogKeyID(oplogKeyID)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "Missing OplogKeyID fails",
+			opts:       []Option{WithMacFn(macFn)},
+			domain:     "",
+			exepectErr: true,
+		},
+		{
+			name:       "WithDomain sets the domain of the OplogEntry",
+			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
+			domain:     "testdomain",
+			exepectErr: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setupDB(t)
+			ctx := context.Background()
 
-	u := newUser("Alice")
-	mustCreateUser(t, d, u)
+			u := newUser("Alice")
+			mustCreateUser(t, d, u)
 
-	require.NoError(t, d.Delete(ctx, u, WithOplogMessage(&OplogMessage{
-		Op:       core.OpDelete,
-		TypeName: "User",
-		Wrapper:  "testWrapper",
-	})))
+			opts := append([]Option{WithOplog()}, tc.opts...)
+			if tc.domain != "" {
+				// Add expected domain as option
+				opts = append(opts, WithDomain(tc.domain))
+			}
+			u.Name = "Alicia"
+			err := d.Delete(ctx, u, opts...)
+			if tc.exepectErr {
+				require.Error(t, err, "Delete must fail when oplog options are incomplete/invalid")
+				return
+			}
+			require.NoError(t, err, "Delete must succeed when oplog options are valid")
 
-	var entries []OplogEntry
-	require.NoError(t, d.underlying.Where("op = ?", "delete").Find(&entries).Error)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "delete", entries[0].Op)
-	require.NoError(t, VerifyOplogEntry(ctx, &entries[0], oplogKey))
+			var entries []OplogEntry
+			require.NoError(t, d.underlying.Find(&entries).Error)
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			// Domain should match
+			opts = append(opts, WithVerifyFn(verifyMacFn))
+			if tc.domain != "" {
+				require.Equal(t, tc.domain, entry.Domain)
+			} else {
+				require.Equal(t, DefaultDomain, entry.Domain)
+			}
+			// Mac should verify correctly
+			err = entry.verifyMAC(ctx, opts...)
+			require.NoError(t, err, "OplogEntry MAC must verify correctly")
+
+			// Operations content should match
+			ops := &pbs.Operations{}
+			require.NoError(t, proto.Unmarshal(entry.Operations, ops), "OplogEntry operations must unmarshal correctly")
+			require.Len(t, ops.Ops, 1, "OplogEntry must contain exactly one operation")
+			assert.Equal(t, pbs.OpType_OP_TYPE_DELETE, ops.Ops[0].OpType)
+			assert.Equal(t, u.TableName(), ops.Ops[0].TypeName)
+			userProto, err := proto.Marshal(u)
+			require.NoError(t, err)
+			assert.Equal(t, userProto, ops.Ops[0].Value)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -653,7 +863,7 @@ func TestDoTx_Commit(t *testing.T) {
 	require.NoError(t, err)
 
 	// Row must be visible outside the transaction after commit.
-	requireUser(t, d, u.PublicID)
+	requireUser(t, d, u.PublicId)
 }
 
 func TestDoTx_Rollback_HandlerError(t *testing.T) {
@@ -672,7 +882,7 @@ func TestDoTx_Rollback_HandlerError(t *testing.T) {
 
 	require.Error(t, err)
 	// The row must NOT be visible — the transaction was rolled back.
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 }
 
 func TestDoTx_MultipleWrites_Atomic(t *testing.T) {
@@ -691,10 +901,10 @@ func TestDoTx_MultipleWrites_Atomic(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	requireUser(t, d, u.PublicID)
+	requireUser(t, d, u.PublicId)
 
 	var roles []Role
-	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicID).Find(&roles).Error)
+	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicId).Find(&roles).Error)
 	assert.Len(t, roles, 1)
 }
 
@@ -712,10 +922,10 @@ func TestDoTx_MultipleWrites_Atomic_Rollback(t *testing.T) {
 		return stderrors.New("rollback")
 	})
 
-	requireUserGone(t, d, u.PublicID)
+	requireUserGone(t, d, u.PublicId)
 
 	var roles []Role
-	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicID).Find(&roles).Error)
+	require.NoError(t, d.underlying.Where("public_id = ?", r.PublicId).Find(&roles).Error)
 	assert.Empty(t, roles)
 }
 
@@ -732,7 +942,7 @@ func TestDoTx_HandlerReceivesTransactionalReaderWriter(t *testing.T) {
 		}
 		// The uncommitted row must be visible to reads within the same transaction.
 		var got User
-		if err := r.LookupByID(ctx, &got, u.PublicID); err != nil {
+		if err := r.LookupByID(ctx, &got, u.PublicId); err != nil {
 			return fmt.Errorf("intra-transaction read failed: %w", err)
 		}
 		if got.Name != u.Name {
@@ -766,7 +976,7 @@ func TestDoTx_RetryOnRetryableError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), calls.Load(),
 		"handler must be called twice: once returning the retryable error, once succeeding")
-	requireUser(t, d, u.PublicID)
+	requireUser(t, d, u.PublicId)
 }
 
 func TestDoTx_ExhaustsRetryLimit(t *testing.T) {

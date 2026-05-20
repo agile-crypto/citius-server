@@ -162,10 +162,12 @@ Checks: `Create` returns an error satisfying `errors.IsInvalidArgument`; no row 
 Uses `alwaysInvalidUser` whose `VetForWrite` always returns an error.  
 Checks: without `WithSkipVetForWrite` the create fails; with `WithSkipVetForWrite` it succeeds.
 
-### `TestCreate_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
-Calls `Create` with `WithOplogMessage(...)` and an oplog key set on the DB.  
-Checks: no error; an `oplog_entries` row exists whose `op` is `"create"`, `type_name` is `"User"`,
-HMAC is non-empty, and `VerifyOplogEntry` returns nil.
+### `TestCreate_WithOperation_FillsOperationCorrectly` [IMPLEMENTED]
+Calls `Create` with `WithOperation`.  
+Checks: no error; operation is filled with `opType == create`, `typeName == user`, and `value == u`.
+
+### `TestCreate_WithOplog_WritesOplogEntry` [IMPLEMENTED]
+Calls `Create` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
 
 ### `TestCreate_WithTableName_OverridesTable` [IMPLEMENTED]
 Pre-creates an `alt_users` table, then calls `Create` with `WithTableName("alt_users")`.  
@@ -207,9 +209,8 @@ Checks: `Update` fails; row is unchanged in DB.
 Passes `WithAfterWrite` that records a call.  
 Checks: `Update` succeeds; hook was called exactly once.
 
-### `TestUpdate_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
-Calls `Update` with `WithOplogMessage(...)`.  
-Checks: an `oplog_entries` row with `op = "update"` exists and `VerifyOplogEntry` returns nil.
+### `TestUpdate_WithOplog_WritesOplogEntry` [IMPLEMENTED]
+Calls `Update` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
 
 ---
 
@@ -233,9 +234,8 @@ Checks: `Delete` fails; row still exists in DB.
 Passes `WithAfterWrite` that records a call.  
 Checks: `Delete` succeeds; hook was called exactly once.
 
-### `TestDelete_WithOplogMessage_WritesOplogEntry` [IMPLEMENTED]
-Calls `Delete` with `WithOplogMessage(...)`.  
-Checks: an `oplog_entries` row with `op = "delete"` exists and `VerifyOplogEntry` returns nil.
+### `TestDelete_WithOplog_WritesOplogEntry` [IMPLEMENTED]
+Calls `Delete` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
 
 ---
 

@@ -20,13 +20,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.ibm.com/citius/citius-server/internal/core"
+	testhelper "github.ibm.com/citius/citius-server/internal/db/test"
 )
 
 // ---------------------------------------------------------------------------
@@ -36,12 +36,7 @@ import (
 // User is a simple GORM model used exclusively by tests in this package.
 // The primary key is a prefixed ULID (e.g. "usr_01HX...") set by the caller.
 type User struct {
-	PublicID  string    `gorm:"primaryKey;not null;type:text"     json:"public_id"`
-	Name      string    `gorm:"not null;type:text"                json:"name"`
-	Email     string    `gorm:"type:text"                         json:"email"`
-	Version   int       `gorm:"not null;default:1"                json:"version"`
-	CreatedAt time.Time `gorm:"not null;autoCreateTime"           json:"created_at"`
-	UpdatedAt time.Time `gorm:"not null;autoUpdateTime"           json:"updated_at"`
+	*testhelper.User
 }
 
 // TableName fixes the GORM table name so it is independent of the struct name.
@@ -57,10 +52,7 @@ func (u *User) VetForWrite(_ context.Context, op core.WriteOp) error {
 
 // Role is a simple GORM model used exclusively by tests in this package.
 type Role struct {
-	PublicID  string    `gorm:"primaryKey;not null;type:text" json:"public_id"`
-	Name      string    `gorm:"not null;type:text"            json:"name"`
-	CreatedAt time.Time `gorm:"not null;autoCreateTime"       json:"created_at"`
-	UpdatedAt time.Time `gorm:"not null;autoUpdateTime"       json:"updated_at"`
+	*testhelper.Role
 }
 
 // TableName fixes the GORM table name.
@@ -155,18 +147,22 @@ func openRawGORM(t *testing.T, label string) *gorm.DB {
 // Email defaults to name + "@example.com".
 func newUser(name string) *User {
 	return &User{
-		PublicID: core.NewID("usr_"),
-		Name:     name,
-		Email:    name + "@example.com",
-		Version:  1,
+		User: &testhelper.User{
+			PublicId: core.NewID("usr_"),
+			Name:     name,
+			Email:    name + "@example.com",
+			Version:  1,
+		},
 	}
 }
 
 // newRole returns a *Role with a generated primary key and the given name.
 func newRole(name string) *Role {
 	return &Role{
-		PublicID: core.NewID("rol_"),
-		Name:     name,
+		Role: &testhelper.Role{
+			PublicId: core.NewID("rol_"),
+			Name:     name,
+		},
 	}
 }
 

@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package caas.db.test.helper.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.ibm.com/citius/citius-server/internal/db/testhelper;testhelper";
+
+message User {
+    // @gotags: gorm:"primaryKey;not null" 
+    string public_id = 1;
+    // @gotags: gorm:"not null"
+    string name = 2;
+    string email = 3;
+    // @gotags: gorm:"not null"
+    uint32 version = 4;
+    // @gotags: gorm:"not null;autoCreateTime"
+    google.protobuf.Timestamp create_time = 5;
+    // @gotags: gorm:"not null;autoUpdateTime"
+    google.protobuf.Timestamp update_time = 6;
+}
+
+message Role {
+    // @gotags: gorm:"primaryKey;not null" 
+    string public_id = 1;
+    // @gotags: gorm:"not_null"
+    string name = 2;
+    // @gotags: gorm:"not null;autoCreateTime"
+    google.protobuf.Timestamp create_time = 3;
+    // @gotags: gorm:"not null;autoUpdateTime"
+    google.protobuf.Timestamp update_time = 4;
+}
