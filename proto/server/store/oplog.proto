@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package caas.storage.v1;
+
+option go_package = "github.ibm.com/citius/citius-server/gen/go/store;store";
+
+import "google/protobuf/timestamp.proto";
+import "buf/validate/validate.proto";
+
+// OplogEntry represents an entry in the operation log. 
+// Entries are persisted in the database and used for auditing and recovery purposes.
+message OplogEntry {
+    // @gotags: gorm:"primary_key"
+    uint32 id = 1;
+    // @gotags: gorm:"not_null;autoCreateTime"
+    google.protobuf.Timestamp create_time = 2;
+    // @gotags: gorm:"not_null;autoUpdateTime"
+    google.protobuf.Timestamp update_time = 3;
+    // Version number for oplog ordering
+    // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
+    uint32 version = 4;
+    // Domain associated with the oplog entry (eg. used for sharding)
+    // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
+    string domain = 5;
+    // the public id of the key used to protect the oplog entry
+    // @gotags: gorm:"not_null"
+    string mac_key_id = 6 [(buf.validate.field).string = {prefix: "key_", min_len: 5}];
+    // Protobuf-encoded operations
+    // @gotags: gorm:"not_null"
+    bytes operations = 7;
+    // Mac of the oplog operations for integrity verification
+    // Mac must be computed over operations field
+    // @gotags: gorm:"not_null"
+    bytes mac = 8;
+    // Mac algorithm used to compute the mac
+    // @gotags: gorm:"not_null"
+    string mac_algorithm = 9;
+}
+
+// Metadata represents additional information associated with an OplogEntry.
+message Metadata {
+    // Unique identifier for the metadata entry
+    // @gotags: gorm:"primary_key"
+    uint32 id = 1;
+    // @gotags: gorm:"not_null;autoCreateTime"
+    google.protobuf.Timestamp create_time = 2;
+    // ID of the oplog entry this metadata is associated with
+    // @gotags: gorm:"not_null;uniqueIndex:metadata_oplog_entry_idx"
+    uint32 oplog_entry_id = 3;
+    // Arbitrary key-value pairs for metadata
+    // @gotags: gorm:"not_null"
+    string key = 4;
+    // @gotags: gorm:"not_null"
+    string value = 5;
+}
