@@ -25,9 +25,9 @@ message KeyVersion {
   // the public id of the key to which this version belongs
   // @gotags: gorm:"not_null,index;uniqueIndex:key_version_idx"
   string key_id = 3 [(buf.validate.field).string = {prefix: "key_", min_len: 5}];
-  // @gotags: gorm:"default:current_timestamp"
+  // @gotags: gorm:"not_null;autoCreateTime"
   google.protobuf.Timestamp create_time = 4;
-  // @gotags: gorm:"default:current_timestamp"
+  // @gotags: gorm:"not_null;autoUpdateTime"
   google.protobuf.Timestamp update_time = 5;
   // ciphertext key material stored in the database
   // @gotags: gorm:"column:key_material;not_null" wrapping:"ct,key_material"
@@ -62,9 +62,9 @@ message Key {
   string public_id = 1 [(buf.validate.field).string = {prefix: "key_", min_len: 5}]; 
   // @gotags: gorm:"not_null"
   string name = 2 [(buf.validate.field).string = {min_len: 1, max_len: 256}];
-  // @gotags: gorm:"default:current_timestamp"
+  // @gotags: gorm:"not_null;autoCreateTime"
   google.protobuf.Timestamp create_time = 3;
-  // @gotags: gorm:"default:current_timestamp"
+  // @gotags: gorm:"not_null;autoUpdateTime"
   google.protobuf.Timestamp update_time = 4;
   // @gotags: gorm:"default:null"
   google.protobuf.Timestamp destroy_time = 5;
