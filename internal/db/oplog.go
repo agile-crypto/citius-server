@@ -14,15 +14,13 @@ type OplogEntry struct {
 	*store.OplogEntry
 }
 
-type Metadata map[string]string
-
 // Creates an oplog entry with the given version, domain and initial set of operations.
 // Operations are sealed and cannot be updated after the entry is created. The MAC is not
 // computed by this function; the caller must call computeMAC before writing the entry to the database.
 //
 // Available options:
 //   - [WithDomain] — set the oplog domain for sharding. Oplogs with the same domain are stored in the same table. The default is "global".
-func NewOplogEntry(ctx context.Context, version uint32, operations []*pbs.Operation, opts ...Option) (*OplogEntry, error) {
+func NewOplogEntry(ctx context.Context, version uint32, operations []*pbs.Operation, metadata map[string]string, opts ...Option) (*OplogEntry, error) {
 	const op = "db.NewOplogEntry"
 	opt := getOpts(opts...)
 	ops := pbs.Operations{Ops: operations}
@@ -30,11 +28,19 @@ func NewOplogEntry(ctx context.Context, version uint32, operations []*pbs.Operat
 	if err != nil {
 		return nil, errors.Wrap(ctx, op, err)
 	}
+	pbsMetadata := make([]*store.Metadata, len(metadata))
+	for key, value := range metadata {
+		pbsMetadata = append(pbsMetadata, &store.Metadata{
+			Key:   key,
+			Value: value,
+		})
+	}
 	return &OplogEntry{
 		OplogEntry: &store.OplogEntry{
 			Version:    version,
 			Domain:     opt.withDomain,
 			Operations: opsBytes,
+			Metadata:   pbsMetadata,
 		},
 	}, nil
 }

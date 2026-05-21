@@ -164,10 +164,14 @@ Checks: without `WithSkipVetForWrite` the create fails; with `WithSkipVetForWrit
 
 ### `TestCreate_WithOperation_FillsOperationCorrectly` [IMPLEMENTED]
 Calls `Create` with `WithOperation`.  
-Checks: no error; operation is filled with `opType == create`, `typeName == user`, and `value == u`.
+Checks: no error; operation is filled with appropriate filed (opType, typeName, value). TypeName must be equal to the DB table name. 
+
+### `TestCreate_WithOperationAndOplogFails` [IMPLEMENTED]
+Calls `Create` with `WithOperation` and `WithOplog`.
+Checks: error (cannot use both operations together)
 
 ### `TestCreate_WithOplog_WritesOplogEntry` [IMPLEMENTED]
-Calls `Create` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
+Calls `Create` with `WithOplog()` and check that an oplog entry is written. Also check that domain option propagates to the oplog. 
 
 ### `TestCreate_WithTableName_OverridesTable` [IMPLEMENTED]
 Pre-creates an `alt_users` table, then calls `Create` with `WithTableName("alt_users")`.  
@@ -209,8 +213,16 @@ Checks: `Update` fails; row is unchanged in DB.
 Passes `WithAfterWrite` that records a call.  
 Checks: `Update` succeeds; hook was called exactly once.
 
+### `TestCreate_WithOperation_FillsOperationCorrectly` [IMPLEMENTED]
+Calls `Update` with `WithOperation`.  
+Checks: no error; operation is filled with appropriate filed (opType, typeName, value). TypeName must be equal to the DB table name. 
+
+### `TestUpdate_WithOperationAndOplogFails` [IMPLEMENTED]
+Calls `Update` with `WithOperation` and `WithOplog`.
+Checks: error (cannot use both operations together)
+
 ### `TestUpdate_WithOplog_WritesOplogEntry` [IMPLEMENTED]
-Calls `Update` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
+Calls `Update` with `WithOplog()` and check that an oplog entry is written. Also check that domain option propagates to the oplog. 
 
 ---
 
@@ -234,8 +246,16 @@ Checks: `Delete` fails; row still exists in DB.
 Passes `WithAfterWrite` that records a call.  
 Checks: `Delete` succeeds; hook was called exactly once.
 
+### `TestDelete_WithOperation_FillsOperationCorrectly` [IMPLEMENTED]
+Calls `Delete` with `WithOperation`.  
+Checks: no error; operation is filled with appropriate filed (opType, typeName, value). TypeName must be equal to the DB table name. 
+
+### `TestDelete_WithOperationAndOplogFails` [IMPLEMENTED]
+Calls `Delete` with `WithOperation` and `WithOplog`.
+Checks: error (cannot use both operations together)
+
 ### `TestDelete_WithOplog_WritesOplogEntry` [IMPLEMENTED]
-Calls `Delete` with `WithOplog()` and check that an oplog entry is written. Subtests check that errors are returned when options are incomplete (missing keyID or missing mac backend/fn). Also check that domain option propagates to the oplog. 
+Calls `Delete` with `WithOplog()` and check that an oplog entry is written. Also check that domain option propagates to the oplog. 
 
 ---
 
@@ -547,42 +567,23 @@ Checks: both `"B"` and `"C"` are reverted; `"A"` remains applied.
 
 **File:** `oplog_test.go`
 
-### `TestVerifyOplogEntry_ValidHMAC` [UNIMPLEMENTED]
-Builds a signed `OplogEntry` via `computeHMAC`, then calls `VerifyOplogEntry` with the
+### `TestVerifyOplogEntry_ValidMAC` [UNIMPLEMENTED]
+Builds a signed `OplogEntry` via `computeMAC`, then calls `verifyMac` with the
 correct key.  
 Checks: returns nil.
 
-### `TestVerifyOplogEntry_TamperedOp` [UNIMPLEMENTED]
-Alters `entry.Op` after signing and calls `VerifyOplogEntry`.  
+### `TestVerifyOplogEntry_Tampered` [UNIMPLEMENTED]
+Defines test cases that each alter a single field of a signed `OplogEntry` among `(Version, Domain, Operations, MacKeyID, Metadata)`.
 Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_TamperedMetadata` [UNIMPLEMENTED]
-Alters `entry.Metadata` after signing and calls `VerifyOplogEntry`.  
-Checks: returns error with code `CodeDataLoss`.
 
-### `TestVerifyOplogEntry_TamperedHMAC` [UNIMPLEMENTED]
-Overwrites `entry.HMAC` with a random string and calls `VerifyOplogEntry`.  
-Checks: returns error with code `CodeDataLoss`.
-
-### `TestVerifyOplogEntry_WrongKey` [UNIMPLEMENTED]
-Calls `VerifyOplogEntry` with a key different from the one used to sign.  
-Checks: returns error with code `CodeDataLoss`.
-
-### `TestVerifyOplogEntry_NilEntry` [UNIMPLEMENTED]
-Calls `VerifyOplogEntry(ctx, nil, key)`.  
-Checks: returns error satisfying `errors.IsInvalidArgument`.
-
-### `TestVerifyOplogEntry_EmptyKey` [UNIMPLEMENTED]
-Calls `VerifyOplogEntry(ctx, entry, nil)`.  
-Checks: returns error satisfying `errors.IsInvalidArgument`.
-
-### `TestWriteOplogEntry_InsertsRow` [UNIMPLEMENTED]
-Calls `Create` with `WithOplogMessage` and queries `oplog_entries` directly.  
-Checks: exactly one row exists; `op`, `type_name`, `wrapper`, and `metadata` match the
-`OplogMessage`; `PublicID` starts with `"opl_"`; `HMAC` is non-empty.
+### `TestOplogEntry_writeToDB_InsertsRow` [UNIMPLEMENTED]
+Creates a valid and complete `OplogEntry` and calls `entry.writeToDB`.
+Checks: exactly one row exists; `version`, `domain`, `mac_key_id`, `operations`, `mac`, `mac_algorithm` match the
+`OplogEntry`; `PublicID` starts with `"opl_"`. Eager load metadata and check that it matches `entry.Metadata`.
 
 ### `TestWriteOplogEntry_AtomicWithParentWrite_Rollback` [UNIMPLEMENTED]
-Calls `DoTx` with a handler that creates a `User` with `WithOplogMessage`, then returns
+Calls `DoTx` with a handler that creates a `User` with `WithOplog`, then returns
 an error.  
 Checks: neither the `User` row nor the `oplog_entries` row is present after rollback.
 

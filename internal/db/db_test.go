@@ -371,6 +371,15 @@ func TestCreate_WithOperation_FillsOperationCorrectly(t *testing.T) {
 	require.Equal(t, userProto, op.Value)
 }
 
+func TestCreate_WithOperationAndOplogFails(t *testing.T) {
+	d := setupDB(t, WithOplogKeyID(oplogKeyID))
+	ctx := context.Background()
+	u := newUser("Alice")
+	op := &pbs.Operation{}
+	err := d.Create(ctx, u, WithOperation(op), WithOplog())
+	require.Error(t, err, "Create must fail when Operation and Oplog options are used together")
+}
+
 func TestCreate_WithOplog_WritesOplogEntry(t *testing.T) {
 	var testCases = []struct {
 		name   string
@@ -563,8 +572,36 @@ func TestUpdate_WithAfterWrite_CalledOnSuccess(t *testing.T) {
 }
 
 func TestUpdate_WithOperation_FillsOperationCorrectly(t *testing.T) {
-	t.Fail()
+	d := setupDB(t)
+	ctx := context.Background()
+
+	u := newUser("Alice")
+	mustCreateUser(t, d, u)
+
+	u.Name = "Alicia"
+	op := &pbs.Operation{}
+	err := d.Update(ctx, u, WithOperation(op))
+	require.NoError(t, err, "Update must succeed when oplog options are valid")
+
+	require.Equal(t, pbs.OpType_OP_TYPE_UPDATE, op.OpType)
+	require.Equal(t, u.TableName(), op.TypeName)
+	userProto, err := proto.Marshal(u)
+	require.NoError(t, err)
+	require.Equal(t, userProto, op.Value)
 }
+
+func TestUpdate_WithOperationAndOplogFails(t *testing.T) {
+	d := setupDB(t, WithOplogKeyID(oplogKeyID))
+	ctx := context.Background()
+	u := newUser("Alice")
+	mustCreateUser(t, d, u)
+
+	u.Name = "Alicia"
+	op := &pbs.Operation{}
+	err := d.Update(ctx, u, WithOperation(op), WithOplog())
+	require.Error(t, err, "Update must fail when Operation and Oplog options are used together")
+}
+
 func TestUpdate_WithOplog_WritesOplogEntry(t *testing.T) {
 	var testCases = []struct {
 		name   string
@@ -674,6 +711,34 @@ func TestDelete_WithAfterWrite_CalledOnSuccess(t *testing.T) {
 		WithAfterWrite(func(any) error { calls++; return nil })))
 
 	assert.Equal(t, 1, calls)
+}
+
+func TestDelete_WithOperation_FillsOperationCorrectly(t *testing.T) {
+	d := setupDB(t)
+	ctx := context.Background()
+
+	u := newUser("Alice")
+	mustCreateUser(t, d, u)
+	op := &pbs.Operation{}
+	err := d.Delete(ctx, u, WithOperation(op))
+	require.NoError(t, err, "Delete must succeed when oplog options are valid")
+
+	require.Equal(t, pbs.OpType_OP_TYPE_DELETE, op.OpType)
+	require.Equal(t, u.TableName(), op.TypeName)
+	userProto, err := proto.Marshal(u)
+	require.NoError(t, err)
+	require.Equal(t, userProto, op.Value)
+}
+
+func TestDelete_WithOperationAndOplogFails(t *testing.T) {
+	d := setupDB(t, WithOplogKeyID(oplogKeyID))
+	ctx := context.Background()
+	u := newUser("Alice")
+	mustCreateUser(t, d, u)
+
+	op := &pbs.Operation{}
+	err := d.Delete(ctx, u, WithOperation(op), WithOplog())
+	require.Error(t, err, "Delete must fail when Operation and Oplog options are used together")
 }
 
 func TestDelete_WithOplog_WritesOplogEntry(t *testing.T) {

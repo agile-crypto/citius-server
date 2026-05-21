@@ -37,7 +37,7 @@ An oplog entry belongs to a `domain` that can be anything. Initially, we envisio
 
 An oplog entry contains a protobuf-encoded list of **operations**, describing the storage mutation as a triplet (type_name, op_type, value), where `type_name` identifies the resource, `op_type` the operation (create, update, or delete), and `value` the value associated with the operation. `Operation` and `OpType` are defined in [oplog.proto](../../proto/messages/oplog.proto). 
 
-An oplog entry is protected by a MAC for integrity and authentication. The MAC is computed over the field `operations`. Metadata (key/value pairs) may be associated with an oplog entry Storage-layer values for `OplogEntry` and `Metadata` are defined in [store/oplog.proto](../../proto/store/oplog.proto).
+An oplog entry is protected by a MAC for integrity and authentication. The MAC is computed over the fields `(Version, Domain, Operations, MacKeyID, Metadata)`. Metadata (key/value pairs) may be associated with an oplog entry Storage-layer values for `OplogEntry` and `Metadata` are defined in [store/oplog.proto](../../proto/store/oplog.proto).
 
 #### Usage
 
