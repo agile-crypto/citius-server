@@ -24,7 +24,7 @@ var _ ReadWriter = (*DB)(nil)
 //
 // Applicable options:
 //   - [WithReadReplicas]       — register one or more read-replica dialectors.
-//   - [WithOplogKey]           — HMAC-SHA256 key for signing [OplogEntry] records.
+//   - [WithOplogKeyID]         — Key ID for signing [OplogEntry] records in this DB.
 //   - [WithSlowQueryThreshold] — queries exceeding this duration are logged at Warn level (default: 200ms).
 //   - [WithMaxOpenConns]       — maximum number of open connections in the pool (default: unlimited).
 //   - [WithMaxIdleConns]       — maximum number of idle connections in the pool (default: 2).

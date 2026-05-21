@@ -52,6 +52,14 @@ To every transaction mutating the storage must correspond a single oplog entry. 
 
 Note that one may use a different terminology if similarity to Boundary is a concern. 
 
+#### Options
+
+| option | description | applicable when |
+| ------ | ----------- | --------------- |
+| WithOplogKeyID | ID of the key used to sign *oplogs*. Oplogs are signed before being written to DB | Set at DB creation, can be overwritten per operation |
+| WithOplog | Write an oplog after completing the operation. The operation fails if oplog writing fails. | At write operations (create, update, delete) |
+| WithOperation | Fills the `Operation` argument with the DB operation. It describes the operation, so that it can be replicated in another DB | At write operations (create, update, delete) |
+
 #### Ticketting system
 
 Tickets are defined per domain (ie. there is one DB table per domain for tickets) and have unique version within the domain. One can **get** a ticket for a domain, having the latest redeemed ticket's version + 1 as version, or **redeem** a given ticket. A ticket redeem fails if the ticket's version is not equal to the latest redeemed ticket's version + 1, which can happen if a concurrent operation happened for the same domain (ie. when two transactions get the same version number, only one may succeed to ensure consistent ordering of transactions). The version number is attributed to the corresponding oplog entry. 

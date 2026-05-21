@@ -1,11 +1,9 @@
 package db
 
 import (
-	"context"
 	"time"
 
 	pbs "github.ibm.com/citius/citius-server/gen/go/messages"
-	"github.ibm.com/citius/citius-server/internal/provider"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +20,8 @@ type options struct {
 	withMaxIdleConns       int              // default: 2
 	withConnMaxLifetime    time.Duration    // default: 0 (no limit)
 	withCircuitBreaker     CircuitBreaker   // default: nil
+	// Key ID for signing oplog entries
+	withOplogKeyID string
 
 	// Per-operation write options.
 	withSkipVetForWrite bool            // default: false
@@ -32,8 +32,7 @@ type options struct {
 	// Whether an oplog entry should be written after operation is complete.
 	// Default: false (no oplog entry will be written).
 	withOplog bool
-	// Key ID for signing oplog entries. If withOplog is true, this must be set. Default: "" (oplog disabled).
-	withOplogKeyID string
+
 	// oplog domain for sharding; default: "global"
 	withDomain    string
 	withColumns   []string // default: nil (update all non-zero fields)
@@ -47,20 +46,6 @@ type options struct {
 	withRetryLimit int     // default: 3
 	withBackoff    Backoff // default: ConstBackoff{Wait: 20ms}
 
-	// MAC options for oplog entries.
-
-	// Function used to compute the MAC of an oplog entry.
-	// Default is nil, which means that MAC computation is done with the alternative
-	// [provider.Backend] option. At least one of withMacFn or withBackend must be provided when oplog is enabled.
-	withMacFn func(ctx context.Context, keyID string, data []byte) ([]byte, error)
-	// Backend used to compute the MAC of an oplog entry. The backend must have a key with the ID specified by withOplogKeyID.
-	// Default is nil, which means that MAC computation is done with the alternative withMacFn option.
-	// At least one of withMacFn or withBackend must be provided when oplog is enabled.
-	withBackend provider.Backend
-	// Function used to verify the MAC of an oplog entry.
-	// Default is nil, which means that MAC verification is done with the alternative provider.Backend option.
-	// At least one of withVerifyFn or withBackend must be provided when oplog is enabled.
-	withVerifyFn func(ctx context.Context, keyID string, data []byte, mac []byte) (bool, error)
 }
 
 func getDefaultOptions() options {
@@ -72,9 +57,6 @@ func getDefaultOptions() options {
 		withOplog:              false,
 		withOplogKeyID:         "",
 		withDomain:             DefaultDomain,
-		withMacFn:              nil,
-		withBackend:            nil,
-		withVerifyFn:           nil,
 	}
 }
 
@@ -223,34 +205,6 @@ func WithRetryLimit(n int) Option {
 func WithBackoff(b Backoff) Option {
 	return func(o *options) {
 		o.withBackoff = b
-	}
-}
-
-// WithMacFn sets a custom function to compute the MAC of an oplog entry.
-// This is an alternative to using a provider.Backend (with the WithBackend option) for MAC computation.
-// Cannot provide both WithMacFn and WithBackend.
-func WithMacFn(macFn func(ctx context.Context, keyID string, data []byte) ([]byte, error)) Option {
-	return func(o *options) {
-		o.withMacFn = macFn
-	}
-}
-
-// WithBackend sets a provider.Backend to compute the MAC of an oplog entry.
-// The backend must have a key with the ID specified by WithOplogKeyID.
-// This is an alternative to using a custom MAC function (with the WithMacFn option) for MAC computation.
-// Cannot provide both WithBackend and WithMacFn.
-func WithBackend(backend provider.Backend) Option {
-	return func(o *options) {
-		o.withBackend = backend
-	}
-}
-
-// WithVerifyFn sets a custom function to verify the MAC of an oplog entry.
-// This is an alternative to using a provider.Backend (with the WithBackend option) for MAC verification.
-// Cannot provide both WithVerifyFn and WithBackend.
-func WithVerifyFn(verifyFn func(ctx context.Context, keyID string, data []byte, mac []byte) (bool, error)) Option {
-	return func(o *options) {
-		o.withVerifyFn = verifyFn
 	}
 }
 

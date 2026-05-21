@@ -42,20 +42,24 @@ var oplogKeyID = "oplog-key"
 var oplogKey = []byte("this-is-a-test-oplog-key-32-bytes!")
 
 // mac and verify function for tests
-func macFn(_ context.Context, keyID string, data []byte) ([]byte, error) {
+func macFn(_ context.Context, keyID string, data []byte) ([]byte, string, error) {
 	if keyID != oplogKeyID {
-		return nil, fmt.Errorf("unexpected keyID: %s", keyID)
+		return nil, "", fmt.Errorf("unexpected keyID: %s", keyID)
 	}
 	// Testing uses HMAC-SHA256
-	return hmac.New(sha256.New, oplogKey).Sum(data), nil
+	return hmac.New(sha256.New, oplogKey).Sum(data), "HMAC-SHA256", nil
 }
 
-func verifyMacFn(_ context.Context, keyID string, data []byte, mac []byte) (bool, error) {
+func verifyMacFn(_ context.Context, keyID string, data []byte, mac []byte) error {
 	if keyID != oplogKeyID {
-		return false, fmt.Errorf("unexpected keyID: %s", keyID)
+		return fmt.Errorf("unexpected keyID: %s", keyID)
 	}
 	expectedMac := hmac.New(sha256.New, oplogKey).Sum(data)
-	return hmac.Equal(mac, expectedMac), nil
+	ok := hmac.Equal(mac, expectedMac)
+	if !ok {
+		return fmt.Errorf("MAC verification failed")
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -369,51 +373,29 @@ func TestCreate_WithOperation_FillsOperationCorrectly(t *testing.T) {
 
 func TestCreate_WithOplog_WritesOplogEntry(t *testing.T) {
 	var testCases = []struct {
-		name       string
-		opts       []Option
-		domain     string
-		exepectErr bool
+		name   string
+		domain string
 	}{
 		{
-			name:       "WithOplogKeyID and WithMacFn succeeds",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: false,
+			name:   "WithOplog writes entry with default domain",
+			domain: "",
 		},
 		{
-			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
-			opts:       []Option{WithOplogKeyID(oplogKeyID)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "Missing OplogKeyID fails",
-			opts:       []Option{WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "WithDomain sets the domain of the OplogEntry",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "testdomain",
-			exepectErr: false,
+			name:   "WithDomain sets the domain of the OplogEntry",
+			domain: "testdomain",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := setupDB(t)
+			d := setupDB(t, WithOplogKeyID(oplogKeyID))
 			ctx := context.Background()
 
 			u := newUser("Alice")
-			opts := append([]Option{WithOplog()}, tc.opts...)
+			opts := []Option{WithOplog()}
 			if tc.domain != "" {
 				opts = append(opts, WithDomain(tc.domain))
 			}
 			err := d.Create(ctx, u, opts...)
-			if tc.exepectErr {
-				require.Error(t, err, "Create must fail when oplog options are incomplete/invalid")
-				return
-			}
 			require.NoError(t, err, "Create must succeed when oplog options are valid")
 
 			var entries []OplogEntry
@@ -421,14 +403,13 @@ func TestCreate_WithOplog_WritesOplogEntry(t *testing.T) {
 			require.Len(t, entries, 1)
 			entry := entries[0]
 			// Domain should match
-			opts = append(opts, WithVerifyFn(verifyMacFn))
 			if tc.domain != "" {
 				require.Equal(t, tc.domain, entry.Domain)
 			} else {
 				require.Equal(t, DefaultDomain, entry.Domain)
 			}
 			// Mac should verify correctly
-			err = entry.verifyMAC(ctx, opts...)
+			err = entry.verifyMAC(ctx, verifyMacFn)
 			require.NoError(t, err, "OplogEntry MAC must verify correctly")
 
 			// Operations content should match
@@ -586,55 +567,33 @@ func TestUpdate_WithOperation_FillsOperationCorrectly(t *testing.T) {
 }
 func TestUpdate_WithOplog_WritesOplogEntry(t *testing.T) {
 	var testCases = []struct {
-		name       string
-		opts       []Option
-		domain     string
-		exepectErr bool
+		name   string
+		domain string
 	}{
 		{
-			name:       "WithOplogKeyID and WithMacFn succeeds",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: false,
+			name:   "WithOplog writes entry with default domain",
+			domain: "",
 		},
 		{
-			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
-			opts:       []Option{WithOplogKeyID(oplogKeyID)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "Missing OplogKeyID fails",
-			opts:       []Option{WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "WithDomain sets the domain of the OplogEntry",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "testdomain",
-			exepectErr: false,
+			name:   "WithDomain sets the domain of the OplogEntry",
+			domain: "testdomain",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := setupDB(t)
+			d := setupDB(t, WithOplogKeyID(oplogKeyID))
 			ctx := context.Background()
 
 			u := newUser("Alice")
 			mustCreateUser(t, d, u)
 
-			opts := append([]Option{WithOplog()}, tc.opts...)
+			opts := []Option{WithOplog()}
 			if tc.domain != "" {
 				// Add expected domain as option
 				opts = append(opts, WithDomain(tc.domain))
 			}
 			u.Name = "Alicia"
 			err := d.Update(ctx, u, opts...)
-			if tc.exepectErr {
-				require.Error(t, err, "Update must fail when oplog options are incomplete/invalid")
-				return
-			}
 			require.NoError(t, err, "Update must succeed when oplog options are valid")
 
 			var entries []OplogEntry
@@ -642,14 +601,13 @@ func TestUpdate_WithOplog_WritesOplogEntry(t *testing.T) {
 			require.Len(t, entries, 1)
 			entry := entries[0]
 			// Domain should match
-			opts = append(opts, WithVerifyFn(verifyMacFn))
 			if tc.domain != "" {
 				require.Equal(t, tc.domain, entry.Domain)
 			} else {
 				require.Equal(t, DefaultDomain, entry.Domain)
 			}
 			// Mac should verify correctly
-			err = entry.verifyMAC(ctx, opts...)
+			err = entry.verifyMAC(ctx, verifyMacFn)
 			require.NoError(t, err, "OplogEntry MAC must verify correctly")
 
 			// Operations content should match
@@ -720,55 +678,33 @@ func TestDelete_WithAfterWrite_CalledOnSuccess(t *testing.T) {
 
 func TestDelete_WithOplog_WritesOplogEntry(t *testing.T) {
 	var testCases = []struct {
-		name       string
-		opts       []Option
-		domain     string
-		exepectErr bool
+		name   string
+		domain string
 	}{
 		{
-			name:       "WithOplogKeyID and WithMacFn succeeds",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: false,
+			name:   "WithOplog writes entry with default domain",
+			domain: "",
 		},
 		{
-			name:       "WithOplogKeyID without WithMacFn or WithBackend fails",
-			opts:       []Option{WithOplogKeyID(oplogKeyID)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "Missing OplogKeyID fails",
-			opts:       []Option{WithMacFn(macFn)},
-			domain:     "",
-			exepectErr: true,
-		},
-		{
-			name:       "WithDomain sets the domain of the OplogEntry",
-			opts:       []Option{WithOplogKeyID(oplogKeyID), WithMacFn(macFn)},
-			domain:     "testdomain",
-			exepectErr: false,
+			name:   "WithDomain sets the domain of the OplogEntry",
+			domain: "testdomain",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := setupDB(t)
+			d := setupDB(t, WithOplogKeyID(oplogKeyID))
 			ctx := context.Background()
 
 			u := newUser("Alice")
 			mustCreateUser(t, d, u)
 
-			opts := append([]Option{WithOplog()}, tc.opts...)
+			opts := []Option{WithOplog()}
 			if tc.domain != "" {
 				// Add expected domain as option
 				opts = append(opts, WithDomain(tc.domain))
 			}
 			u.Name = "Alicia"
 			err := d.Delete(ctx, u, opts...)
-			if tc.exepectErr {
-				require.Error(t, err, "Delete must fail when oplog options are incomplete/invalid")
-				return
-			}
 			require.NoError(t, err, "Delete must succeed when oplog options are valid")
 
 			var entries []OplogEntry
@@ -776,14 +712,13 @@ func TestDelete_WithOplog_WritesOplogEntry(t *testing.T) {
 			require.Len(t, entries, 1)
 			entry := entries[0]
 			// Domain should match
-			opts = append(opts, WithVerifyFn(verifyMacFn))
 			if tc.domain != "" {
 				require.Equal(t, tc.domain, entry.Domain)
 			} else {
 				require.Equal(t, DefaultDomain, entry.Domain)
 			}
 			// Mac should verify correctly
-			err = entry.verifyMAC(ctx, opts...)
+			err = entry.verifyMAC(ctx, verifyMacFn)
 			require.NoError(t, err, "OplogEntry MAC must verify correctly")
 
 			// Operations content should match

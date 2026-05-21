@@ -39,15 +39,9 @@ type Writer interface {
 	//   - [WithAfterWrite]      — hook called after a successful INSERT.
 	//   - [WithSkipVetForWrite] — skip the [core.VetForWriter] check.
 	//   - [WithOperation]       - fills the given oplog operation. Cannot be used together with WithOplog.
-	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Requires
-	//   [WithOplogKeyID] and [WithBackend] or [WithMacFn] options to be provided for MAC computation.
-	// Cannot be used together with WithOperation.
+	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Cannot be used with WithOperation.
 	//   - [WithDomain]          — set the oplog domain
-	//   - [WithOplogKeyID]      — key ID to use for computing the oplog entry's MAC
-	//   - [WithBackend]         — provider.Backend used to compute the oplog entry's MAC.
-	// Cannot be used together with WithMacFn.
-	//   - [WithMacFn]           — function to compute the oplog entry's MAC.
-	// Cannot be used together with WithBackend.
+	//   - [WithOplogKeyID]      — overwrites the DB-level key ID for computing the oplog entry's MAC
 	//   - [WithTableName]       — override the GORM-derived table name.
 	Create(ctx context.Context, value any, opt ...Option) error
 
@@ -62,15 +56,9 @@ type Writer interface {
 	//   - [WithColumns]         — restrict the UPDATE to specific columns only.
 	//   - [WithWhereClause]     — add extra predicates (e.g. an optimistic-lock version check).
 	//   - [WithOperation]       - fills the given oplog operation. Cannot be used together with WithOplog.
-	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Requires
-	//   [WithOplogKeyID] and [WithBackend] or [WithMacFn] options to be provided for MAC computation.
-	// Cannot be used together with WithOperation.
+	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Cannot be used with WithOperation.
 	//   - [WithDomain]          — set the oplog domain
-	//   - [WithOplogKeyID]      — key ID to use for computing the oplog entry's MAC
-	//   - [WithBackend]         — provider.Backend used to compute the oplog entry's MAC.
-	// Cannot be used together with WithMacFn.
-	//   - [WithMacFn]           — function to compute the oplog entry's MAC.
-	// Cannot be used together with WithBackend.
+	//   - [WithOplogKeyID]      — overwrites the DB-level key ID for computing the oplog entry's MAC
 	//   - [WithTableName]       — override the GORM-derived table name.
 	Update(ctx context.Context, value any, opt ...Option) error
 
@@ -83,15 +71,9 @@ type Writer interface {
 	//   - [WithAfterWrite]      — hook called after a successful DELETE.
 	//   - [WithSkipVetForWrite] — skip the [core.VetForWriter] check.
 	//   - [WithOperation]       - fills the given oplog operation. Cannot be used together with WithOplog.
-	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Requires
-	//   [WithOplogKeyID] and [WithBackend] or [WithMacFn] options to be provided for MAC computation.
-	// Cannot be used together with WithOperation.
+	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Cannot be used with WithOperation.
 	//   - [WithDomain]          — set the oplog domain
-	//   - [WithOplogKeyID]      — key ID to use for computing the oplog entry's MAC
-	//   - [WithBackend]         — provider.Backend used to compute the oplog entry's MAC.
-	// Cannot be used together with WithMacFn.
-	//   - [WithMacFn]           — function to compute the oplog entry's MAC.
-	// Cannot be used together with WithBackend.
+	//   - [WithOplogKeyID]      — overwrites the DB-level key ID for computing the oplog entry's MAC
 	//   - [WithTableName]       — override the GORM-derived table name.
 	Delete(ctx context.Context, value any, opt ...Option) error
 
@@ -102,14 +84,9 @@ type Writer interface {
 	// Applicable options:
 	//   - [WithTableName] — override the GORM-derived table name.
 	//   - [WithOperation]       - fills the given oplog operation. Cannot be used together with WithOplog.
-	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Requires
-	//   [WithOplogKeyID] and [WithBackend] or [WithMacFn] options to be provided for MAC computation.
-	// Cannot be used together with WithOperation.
+	//   - [WithOplog]           — write a signed [OplogEntry] in the same transaction. Cannot be used with WithOperation.
 	//   - [WithDomain]          — set the oplog domain
-	//   - [WithOplogKeyID]      — key ID to use for computing the oplog entry's MAC
-	//   - [WithBackend]         — provider.Backend used to compute the oplog entry's MAC.
-	// Cannot be used together with WithMacFn.
-	//   - [WithMacFn]           — function to compute the oplog entry's MAC.
+	//   - [WithOplogKeyID]      — overwrites the DB-level key ID for computing the oplog entry's MAC
 	// Cannot be used together with WithBackend.
 	DeleteWhere(ctx context.Context, model any, where string, args []any, opt ...Option) error
 

@@ -49,22 +49,19 @@ func (OplogEntry) TableName() string { return "oplog_entries" }
 // Returns CodeInvalidArgument if the entry's MAC is empty.
 //
 // Available options:
-//   - [WithVerifyFn] — function to verify the MAC
-//   - [WithBackend] — provider.Backend used to verify the MAC
-//     At least one of WithVerifyFn or WithBackend must be provided when oplog is enabled.
-func (o *OplogEntry) verifyMAC(ctx context.Context, opts ...Option) error {
+//   - None
+func (o *OplogEntry) verifyMAC(ctx context.Context, verifyFn func(ctx context.Context, keyID string, mac, data []byte) error) error {
 	panic("not implemented")
 }
 
 // Computes a MAC for this [OplogEntry].
 // Update the macKeyID, mac, and macAlgorithm fields of the OplogEntry with the computed values.
+// The MAC function returns the computed MAC and the algorithm used for the computation.
 // Returns an error if MAC computation fails for any reason.
 //
 // Available options:
-//   - [WithMacFn] — function to compute the MAC
-//   - [WithBackend] — provider.Backend used to compute the MAC
-//     At least one of WithMacFn or WithBackend must be provided when oplog is enabled.
-func (o *OplogEntry) computeMAC(ctx context.Context, keyID string, opts ...Option) error {
+//   - None
+func (o *OplogEntry) computeMAC(ctx context.Context, keyID string, macFn func(_ context.Context, keyID string, data []byte) ([]byte, string, error)) error {
 	panic("not implemented")
 }
 
