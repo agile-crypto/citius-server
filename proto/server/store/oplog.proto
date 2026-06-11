@@ -35,6 +35,9 @@ message OplogEntry {
     // Mac algorithm used to compute the mac
     // @gotags: gorm:"not_null"
     string mac_algorithm = 9;
+    // Metadata associated with the oplog entry
+    // @gotags: gorm:"foreignKey:OplogEntryID;constraint:OnDelete:CASCADE"
+    repeated Metadata metadata = 10;
 }
 
 // Metadata represents additional information associated with an OplogEntry.
