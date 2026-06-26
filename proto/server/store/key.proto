@@ -98,7 +98,6 @@ message RootKey {
   // id of the current version of the key
   // @gotags: gorm:"not_null"
   uint32 current_version = 7 [(buf.validate.field).uint32.gte = 1];
-  KeyStatus status = 8;
 }
 
 message RootKeyVersion {
@@ -125,5 +124,5 @@ message RootKeyVersion {
   string provider_id = 12 [(buf.validate.field).string = {prefix: "prv_", min_len: 5}];
   // Lifecycle state of the root key version
   // @gotags: gorm:"not_null"
-  KeyStatus status = 14;
+  caas.crypto.v1.KeyLifecycleState state = 14;
 }
