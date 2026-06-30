@@ -88,7 +88,7 @@ func (v *Version) encrypt(ctx context.Context, wrapper wrapping.Wrapper) error {
 	const op = "key.(Version).encrypt"
 	// for other provider types, we encrypt the key material with the wrapper
 	// structwrapping does not support embedding --> must wrap the storage-layer struct (see HashiCorp boundary)
-	if err := structwrapping.WrapStruct(ctx, wrapper, v.KeyVersion, nil); err != nil {
+	if err := structwrapping.WrapStruct(ctx, wrapper, v.KeyVersion); err != nil {
 		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeWrapping))
 	}
 	keyID, err := wrapper.KeyId(ctx)

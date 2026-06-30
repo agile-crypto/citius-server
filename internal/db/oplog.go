@@ -3,8 +3,8 @@ package db
 import (
 	"context"
 
-	pbs "github.ibm.com/citius/citius-server/gen/go/messages"
-	"github.ibm.com/citius/citius-server/gen/go/store"
+	"github.ibm.com/citius/citius-server/gen/go/server/store"
+	pbs "github.ibm.com/citius/citius-server/gen/go/server/store"
 	"github.ibm.com/citius/citius-server/internal/errors"
 	"google.golang.org/protobuf/proto"
 )

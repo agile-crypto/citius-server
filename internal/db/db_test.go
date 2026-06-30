@@ -17,7 +17,7 @@ import (
 
 	"github.ibm.com/citius/citius-server/internal/errors"
 
-	pbs "github.ibm.com/citius/citius-server/gen/go/messages"
+	pbs "github.ibm.com/citius/citius-server/gen/go/server/store"
 )
 
 // ---------------------------------------------------------------------------

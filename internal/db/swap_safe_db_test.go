@@ -76,7 +76,7 @@ func TestSwapSafeDB_Swap_ClosesOldConnection(t *testing.T) {
 	s := setupSwapSafeDB(t)
 
 	// Capture the old raw sql.DB so we can ping it after the swap.
-	oldGORM := s.DB.underlying
+	oldGORM := s.underlying
 	oldSQLDB, err := oldGORM.DB()
 	require.NoError(t, err, "should be able to obtain *sql.DB from old connection")
 
