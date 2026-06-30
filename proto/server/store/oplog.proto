@@ -56,3 +56,27 @@ message Metadata {
     // @gotags: gorm:"not_null"
     string value = 5;
 }
+
+// Operation types corresponding to storage mutations (create, update, delete)
+enum OpType {
+  OP_TYPE_UNSPECIFIED           = 0;
+  OP_TYPE_CREATE                = 1;
+  OP_TYPE_UPDATE             = 2;
+  OP_TYPE_DELETE             = 3;
+}
+
+// Description a single DB mutation operation
+// Not persisted in DB
+message Operation {
+    // Operation type (create, update, delete)
+    OpType op_type = 1;
+    // Name of the resource affected by the operation 
+    string type_name = 2;
+    // Value of the resource to supply to the operation (protobuf-encoded bytes)
+    bytes value = 3;
+}
+
+// List of operations to be included in an OplogEntry. 
+message Operations {
+    repeated Operation ops = 1;
+}

@@ -153,7 +153,7 @@ fmt: ## Format Go source (gofmt + goimports)
 # Proto code generation
 # ---------------------------------------------------------------------------
 proto: ## Generate Go code from proto definitions (buf generate)
-	cd proto && buf generate
+	cd proto && ./build_proto.sh
 	@echo "Proto generation complete"
 
 # ---------------------------------------------------------------------------

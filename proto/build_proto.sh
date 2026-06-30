@@ -98,7 +98,7 @@ buf generate
 
 # Inject go tags for storage protos
 echo -e "${YELLOW}Injecting go tags for storage protos in $GO_OUT...${NC}"
-protoc-go-inject-tag -input "$GO_OUT/store/*.pb.go" 
+protoc-go-inject-tag -input "$GO_OUT/server/store/*.pb.go" 
 
 echo -e "\n${GREEN}Build completed successfully!${NC}\n"
 echo -e "${YELLOW}Generated files:${NC}"
