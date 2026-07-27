@@ -11,7 +11,6 @@ import (
 	types "github.com/agile-crypto/citius-server/gen/go/api/types"
 	storepb "github.com/agile-crypto/citius-server/gen/go/server/store"
 	"github.com/agile-crypto/citius-server/internal/core"
-	"github.com/agile-crypto/citius-server/internal/key"
 	"github.com/hashicorp/go-kms-wrapping/v2/aead"
 	"github.com/stretchr/testify/require"
 )
@@ -29,11 +28,11 @@ func TestKeyVersion_NewVersion(t *testing.T) {
 	for _, tt := range tc {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			opts := []key.Option{}
+			opts := []Option{}
 			if tt.withOpts {
-				opts = append(opts, key.WithState(tt.state), key.WithWrappingKeyID(tt.wrappingKeyID))
+				opts = append(opts, WithState(tt.state), WithWrappingKeyID(tt.wrappingKeyID))
 			}
-			v, err := key.NewVersion(ctx, "ver_01HXYZ", "key_01HXYZ", "template_01", "software", 1, []byte("key-material"), opts...)
+			v, err := NewVersion(ctx, "ver_01HXYZ", "key_01HXYZ", "template_01", "software", 1, []byte("key-material"), opts...)
 			require.NoError(t, err)
 			require.Equal(t, "ver_01HXYZ", v.PublicId)
 			require.Equal(t, "key_01HXYZ", v.KeyId)

@@ -25,8 +25,8 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"github.ibm.com/citius/citius-server/internal/core"
-	testhelper "github.ibm.com/citius/citius-server/internal/db/test"
+	"github.com/agile-crypto/citius-server/internal/core"
+	testhelper "github.com/agile-crypto/citius-server/internal/db/test"
 )
 
 // ---------------------------------------------------------------------------

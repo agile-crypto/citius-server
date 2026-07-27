@@ -3,9 +3,9 @@ package db
 import (
 	"context"
 
-	"github.ibm.com/citius/citius-server/gen/go/server/store"
-	pbs "github.ibm.com/citius/citius-server/gen/go/server/store"
-	"github.ibm.com/citius/citius-server/internal/errors"
+	"github.com/agile-crypto/citius-server/gen/go/server/store"
+	pbs "github.com/agile-crypto/citius-server/gen/go/server/store"
+	"github.com/agile-crypto/citius-server/internal/errors"
 	"google.golang.org/protobuf/proto"
 )
 

@@ -3,8 +3,8 @@ package key
 import (
 	"context"
 
+	"github.com/agile-crypto/citius-server/internal/db"
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
-	"github.ibm.com/citius/citius-server/internal/db"
 )
 
 type gormRepository struct {

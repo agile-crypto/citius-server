@@ -3,7 +3,7 @@ package db
 import (
 	"time"
 
-	pbs "github.ibm.com/citius/citius-server/gen/go/server/store"
+	pbs "github.com/agile-crypto/citius-server/gen/go/server/store"
 	"gorm.io/gorm"
 )
 

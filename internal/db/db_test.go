@@ -15,9 +15,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
-	"github.ibm.com/citius/citius-server/internal/errors"
+	"github.com/agile-crypto/citius-server/internal/errors"
 
-	pbs "github.ibm.com/citius/citius-server/gen/go/server/store"
+	pbs "github.com/agile-crypto/citius-server/gen/go/server/store"
 )
 
 // ---------------------------------------------------------------------------

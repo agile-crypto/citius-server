@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.ibm.com/citius/citius-server/internal/errors"
+	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // SwapSafeDB embeds *[DB] and adds a [sync.RWMutex] so that [SwapSafeDB.Swap] can
