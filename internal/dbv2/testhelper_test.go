@@ -1,0 +1,389 @@
+package dbv2
+
+// Test helpers for the dbv2 package.
+//
+// Every test file in this package may use these directly; they compile only under
+// `go test`.
+//
+// # Arrange with raw GORM, act through the layer
+//
+// The helpers deliberately split in two. Arrangement (openRawGORM, mustCreateUser,
+// mustCreateRole) and raw assertions (requireUserRow, requireUserRowGone) go
+// straight to GORM; only the act step and the layer-level assertions
+// (requireUser, requireUserGone) go through [Reader] / [Writer].
+//
+// This matters for a test suite whose job is to verify the layer: seeding rows
+// through the same Create path a test is exercising makes a failure ambiguous —
+// the arrange step and the act step fail together and neither is isolated. It is
+// also what lets these helpers work while the layer is still stubbed.
+//
+// # Test database
+//
+// Each test gets its own SQLite file under internal/dbv2/testdb/<TestName>.db,
+// auto-migrated for [User] and [Role] and removed when the test ends. SQLite is
+// not the deployment target; it is used because it exercises the same GORM and
+// database/sql paths without an external service. Behaviour that depends on
+// PostgreSQL semantics (advisory locks, ON CONFLICT targets, SQLSTATE 40001,
+// SKIP LOCKED, LSN waits) needs an integration test against Postgres instead, and
+// is marked as such in design-docs/testcases.md.
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+
+	"github.com/agile-crypto/citius-server/internal/core"
+	testhelper "github.com/agile-crypto/citius-server/internal/db/test"
+	"github.com/agile-crypto/citius-server/internal/errors"
+)
+
+// ---------------------------------------------------------------------------
+// Test models
+// ---------------------------------------------------------------------------
+
+// User is a GORM model used exclusively by tests, wrapping the proto in
+// internal/db/test. Its primary key is a prefixed ULID (e.g. "usr_01HX…") set by
+// the caller, and it carries a version column so optimistic-locking options can
+// be exercised.
+type User struct {
+	*testhelper.User
+}
+
+// TableName fixes the table name so it does not depend on the struct name.
+func (User) TableName() string { return "users" }
+
+// VetForWrite implements core.VetForWriter, rejecting a User with an empty Name.
+// It is what makes the model-side validation path testable.
+func (u *User) VetForWrite(_ context.Context, _ core.WriteOp) error {
+	if u.Name == "" {
+		return &vetError{msg: "user: Name must not be empty"}
+	}
+	return nil
+}
+
+// Role is a second GORM model used by tests, for cases that need two tables — a
+// multi-write transaction, or a bulk delete that must leave another table alone.
+// It intentionally does not implement core.VetForWriter, so the "model has no
+// validator" path is covered too.
+type Role struct {
+	*testhelper.Role
+}
+
+// TableName fixes the table name so it does not depend on the struct name.
+func (Role) TableName() string { return "roles" }
+
+// vetError is the error type returned by validation stubs in tests.
+type vetError struct{ msg string }
+
+func (e *vetError) Error() string { return e.msg }
+
+// alwaysInvalidUser embeds [User] and overrides VetForWrite to fail regardless of
+// field values, so tests can distinguish "the model rejected this value" from
+// "validation ran at all" — needed to verify WithSkipVetForWrite.
+type alwaysInvalidUser struct {
+	User
+}
+
+// VetForWrite always fails.
+func (a *alwaysInvalidUser) VetForWrite(_ context.Context, _ core.WriteOp) error {
+	return &vetError{msg: "alwaysInvalidUser: validation always fails"}
+}
+
+// ---------------------------------------------------------------------------
+// Database setup
+// ---------------------------------------------------------------------------
+
+// testdbDir holds the per-test SQLite files.
+const testdbDir = "testdb"
+
+// testDBPath returns the SQLite path for the running test, suffixed with label
+// when a test needs more than one database (a Swap test needs two).
+func testDBPath(t *testing.T, label string) string {
+	t.Helper()
+
+	if err := os.MkdirAll(testdbDir, 0o755); err != nil {
+		t.Fatalf("testDBPath: create %s: %v", testdbDir, err)
+	}
+
+	safeName := strings.NewReplacer("/", "_", " ", "_", ":", "_").Replace(t.Name())
+	if label != "" {
+		safeName += "_" + label
+	}
+	return filepath.Join(testdbDir, safeName+".db")
+}
+
+// openRawGORM opens a raw *gorm.DB against a per-test SQLite file and
+// auto-migrates [User] and [Role]. The file is deleted when the test ends.
+//
+// label distinguishes multiple databases within one test; pass "" for the
+// primary one.
+//
+// This is the arrangement and raw-assertion handle, and the second connection
+// that [SwapSafeDB.Swap] tests swap in.
+func openRawGORM(t *testing.T, label string) *gorm.DB {
+	t.Helper()
+
+	dbPath := testDBPath(t, label)
+
+	g, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("openRawGORM(%q): open: %v", label, err)
+	}
+
+	if err := g.AutoMigrate(&User{}, &Role{}); err != nil {
+		t.Fatalf("openRawGORM(%q): AutoMigrate: %v", label, err)
+	}
+
+	t.Cleanup(func() {
+		if sqlDB, err := g.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		_ = os.Remove(dbPath)
+	})
+
+	return g
+}
+
+// setupDB returns a *[DB] over a freshly migrated per-test SQLite database,
+// together with the raw handle for arrangement and raw assertions.
+//
+// It builds the handle with the unexported newDB rather than [New], so the suite
+// does not depend on New being implemented and so a New failure cannot be
+// mistaken for a failure of the method under test. Tests for New itself call it
+// directly.
+func setupDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
+	t.Helper()
+
+	g := openRawGORM(t, "")
+	return newDB(g, getOpts(opt...)), g
+}
+
+// setupSwapSafeDB is [setupDB] wrapped in a *[SwapSafeDB].
+func setupSwapSafeDB(t *testing.T, opt ...Option) (*SwapSafeDB, *gorm.DB) {
+	t.Helper()
+
+	d, g := setupDB(t, opt...)
+	return NewSwapSafe(d), g
+}
+
+// ---------------------------------------------------------------------------
+// Row factories
+// ---------------------------------------------------------------------------
+
+// newUser returns an unsaved *[User] with a generated primary key, the given
+// name, a derived email and Version 1.
+func newUser(name string) *User {
+	return &User{
+		User: &testhelper.User{
+			PublicId: core.NewID("usr_"),
+			Name:     name,
+			Email:    name + "@example.com",
+			Version:  1,
+		},
+	}
+}
+
+// newRole returns an unsaved *[Role] with a generated primary key and the given
+// name.
+func newRole(name string) *Role {
+	return &Role{
+		Role: &testhelper.Role{
+			PublicId: core.NewID("rol_"),
+			Name:     name,
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Arrangement helpers (raw GORM)
+// ---------------------------------------------------------------------------
+
+// mustCreateUser inserts u through raw GORM, failing the test on error.
+//
+// Use it to arrange state. Tests that exercise [Writer.Create] call the layer
+// directly instead.
+func mustCreateUser(t *testing.T, g *gorm.DB, u *User) *User {
+	t.Helper()
+	require.NoError(t, g.Create(u).Error, "mustCreateUser(%s)", u.PublicId)
+	return u
+}
+
+// mustCreateRole inserts r through raw GORM, failing the test on error.
+func mustCreateRole(t *testing.T, g *gorm.DB, r *Role) *Role {
+	t.Helper()
+	require.NoError(t, g.Create(r).Error, "mustCreateRole(%s)", r.PublicId)
+	return r
+}
+
+// mustCreateUsers inserts one user per name through raw GORM and returns them in
+// order, for tests that need several rows to filter, order or page over.
+func mustCreateUsers(t *testing.T, g *gorm.DB, names ...string) []*User {
+	t.Helper()
+
+	users := make([]*User, 0, len(names))
+	for _, n := range names {
+		users = append(users, mustCreateUser(t, g, newUser(n)))
+	}
+	return users
+}
+
+// ---------------------------------------------------------------------------
+// Assertion helpers
+// ---------------------------------------------------------------------------
+
+// requireUser asserts through the layer that a user with the given id exists, and
+// returns it. Use it when the read path is part of what is being verified.
+func requireUser(t *testing.T, r Reader, id string) *User {
+	t.Helper()
+
+	var u User
+	require.NoError(t, r.LookupByID(context.Background(), &u, id),
+		"requireUser(%s): expected the row to be found", id)
+	return &u
+}
+
+// requireUserGone asserts through the layer that no user with the given id
+// exists, and that the failure is a not-found rather than any other error.
+func requireUserGone(t *testing.T, r Reader, id string) {
+	t.Helper()
+
+	var u User
+	err := r.LookupByID(context.Background(), &u, id)
+	require.Error(t, err, "requireUserGone(%s): expected an error", id)
+	require.True(t, errors.IsNotFound(err),
+		"requireUserGone(%s): expected a not-found error, got %v", id, err)
+}
+
+// requireUserRow asserts with raw GORM that the row exists, and returns it.
+//
+// Use it to verify the effect of a write without routing the check back through
+// the layer under test — a write that silently did nothing and a read that
+// silently found nothing would otherwise cancel out.
+func requireUserRow(t *testing.T, g *gorm.DB, id string) *User {
+	t.Helper()
+
+	var u User
+	require.NoError(t, g.Where("public_id = ?", id).First(&u).Error,
+		"requireUserRow(%s): expected the row to exist", id)
+	return &u
+}
+
+// requireUserRowGone asserts with raw GORM that no such row exists.
+func requireUserRowGone(t *testing.T, g *gorm.DB, id string) {
+	t.Helper()
+
+	var count int64
+	require.NoError(t, g.Model(&User{}).Where("public_id = ?", id).Count(&count).Error,
+		"requireUserRowGone(%s): count failed", id)
+	require.Zero(t, count, "requireUserRowGone(%s): expected no row", id)
+}
+
+// countUserRows returns the number of rows in the users table, for assertions
+// that a write inserted nothing or that a bulk delete removed the right number.
+func countUserRows(t *testing.T, g *gorm.DB) int64 {
+	t.Helper()
+
+	var count int64
+	require.NoError(t, g.Model(&User{}).Count(&count).Error, "countUserRows")
+	return count
+}
+
+// ---------------------------------------------------------------------------
+// Stubs
+// ---------------------------------------------------------------------------
+
+// stubBreaker is a [CircuitBreaker] whose state the test sets directly, so
+// breaker behaviour can be verified without depending on a real breaker's
+// thresholds or timing.
+type stubBreaker struct {
+	// Open makes Execute reject without calling fn.
+	Open bool
+
+	// HalfOpen makes State report CircuitHalfOpen while still admitting calls.
+	HalfOpen bool
+
+	// ExecErr is returned instead of the default when Open is true.
+	ExecErr error
+
+	// Calls counts Execute invocations, including rejected ones.
+	Calls int
+
+	// Passed counts invocations that actually ran fn.
+	Passed int
+}
+
+// Execute records the call and either rejects it or runs fn.
+func (s *stubBreaker) Execute(_ context.Context, fn func() error) error {
+	s.Calls++
+	if s.Open {
+		if s.ExecErr != nil {
+			return s.ExecErr
+		}
+		return &vetError{msg: "circuit open"}
+	}
+	s.Passed++
+	return fn()
+}
+
+// State reports the state the test configured.
+func (s *stubBreaker) State() CircuitState {
+	switch {
+	case s.Open:
+		return CircuitOpen
+	case s.HalfOpen:
+		return CircuitHalfOpen
+	default:
+		return CircuitClosed
+	}
+}
+
+var _ CircuitBreaker = (*stubBreaker)(nil)
+
+// stubBackoff is a [Backoff] that records the attempt numbers it was asked about
+// and returns a fixed delay, so retry tests can assert the sequence of attempts
+// without waiting on real delays.
+type stubBackoff struct {
+	// Delay is returned for every attempt; keep it at or near zero to keep tests
+	// fast.
+	Delay time.Duration
+
+	// Attempts records every attempt number passed to Next, in order.
+	Attempts []int
+}
+
+// Next records attempt and returns Delay.
+func (s *stubBackoff) Next(attempt int) time.Duration {
+	s.Attempts = append(s.Attempts, attempt)
+	return s.Delay
+}
+
+var _ Backoff = (*stubBackoff)(nil)
+
+// ---------------------------------------------------------------------------
+// Log capture
+// ---------------------------------------------------------------------------
+
+// captureLogs redirects the default slog logger to a buffer for the duration of
+// the test and returns it, so logger tests can assert on emitted records.
+//
+// level sets the minimum level captured; pass slog.LevelDebug to capture
+// everything the layer emits.
+func captureLogs(t *testing.T, level slog.Level) *bytes.Buffer {
+	t.Helper()
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	return &buf
+}
