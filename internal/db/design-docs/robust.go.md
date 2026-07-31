@@ -34,7 +34,8 @@ import (
 
 type (
 	Option  func(*options)
-	options struct{ /* WithVersion, WithOplog, OnConflict, WithReturnRowsAffected, ... */ }
+	options struct { /* WithVersion, WithOplog, OnConflict, WithReturnRowsAffected, ... */
+	}
 )
 
 // TxHandler runs inside a retryable transaction. Anything it writes must be

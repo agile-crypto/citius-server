@@ -6,7 +6,6 @@ import (
 	"github.com/agile-crypto/citius-server/gen/go/server/store"
 	pbs "github.com/agile-crypto/citius-server/gen/go/server/store"
 	"github.com/agile-crypto/citius-server/internal/errors"
-	"google.golang.org/protobuf/proto"
 )
 
 // OplogEntry is the domain-layer struct representing an oplog record.
@@ -23,11 +22,11 @@ type OplogEntry struct {
 func NewOplogEntry(ctx context.Context, version uint32, operations []*pbs.Operation, metadata map[string]string, opts ...Option) (*OplogEntry, error) {
 	const op = "db.NewOplogEntry"
 	opt := getOpts(opts...)
-	ops := pbs.Operations{Ops: operations}
-	opsBytes, err := proto.Marshal(&ops)
-	if err != nil {
-		return nil, errors.Wrap(ctx, op, err)
-	}
+	// ops := pbs.Operations{Ops: operations}
+	// opsBytes, err := proto.Marshal(&ops)
+	// if err != nil {
+	// 	return nil, errors.Wrap(ctx, op, err)
+	// }
 	pbsMetadata := make([]*store.Metadata, len(metadata))
 	for key, value := range metadata {
 		pbsMetadata = append(pbsMetadata, &store.Metadata{
@@ -37,10 +36,10 @@ func NewOplogEntry(ctx context.Context, version uint32, operations []*pbs.Operat
 	}
 	return &OplogEntry{
 		OplogEntry: &store.OplogEntry{
-			Version:    version,
-			Domain:     opt.withDomain,
-			Operations: opsBytes,
-			Metadata:   pbsMetadata,
+			Version: version,
+			Domain:  opt.withDomain,
+			// Operations: opsBytes,
+			Metadata: pbsMetadata,
 		},
 	}, nil
 }

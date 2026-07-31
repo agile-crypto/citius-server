@@ -41,9 +41,8 @@ import (
 //   - CodeStaleVersion is never produced here. It cannot be recognized from a
 //     driver error at all: a compare-and-swap that loses simply affects zero
 //     rows. Only the write path knows whether a [WithVersion] guard was in
-//     effect, so it — not wrapError — decides between CodeStaleVersion and
-//     CodeNotFound. Conflating the two would make the central retry decision
-//     ("I lost a race" versus "it is gone") impossible for callers to make.
+//     effect, so it decides between CodeStaleVersion and
+//     CodeNotFound.
 
 // wrapError converts a GORM or driver-level error into an *errors.Error carrying
 // the appropriate Code, and extends the Op chain with op.

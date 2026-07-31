@@ -20,7 +20,7 @@
 // Recovery strategy on the external path is chosen from DeletionCost: HSM destroy
 // is immediate (compensation cheap), KMS deletion is scheduled (prefer adopting
 // the orphan forward over deleting and recreating).
-package key
+package storage
 
 import (
 	"context"
@@ -120,7 +120,8 @@ const (
 	KeyFailed           KeyState = "failed"
 )
 
-type KeySpec struct { /* algorithm, usage, policy ref, ... */ }
+type KeySpec struct { /* algorithm, usage, policy ref, ... */
+}
 
 type Key struct {
 	ID              string
@@ -306,7 +307,8 @@ func (o *KeyOrchestrator) retryOrFail(ctx context.Context, w Writer, intent *Key
 
 // External collaborators assumed from the storage-layer sketch.
 type (
-	Writer           interface{ /* DoTx, Create, Update(...) (int, error), ... */ }
+	Writer interface { /* DoTx, Create, Update(...) (int, error), ... */
+	}
 	Reader           interface{}
 	RetryPolicy      struct{}
 	IdempotencyStore interface{}

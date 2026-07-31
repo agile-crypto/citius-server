@@ -15,13 +15,13 @@ import (
 // Option configures a [DB], a [SwapSafeDB], or a single operation.
 //
 // Construction options are resolved once by [New] / [NewSwapSafe] and frozen on
-// the handle; every other option is resolved per call, layered over the handle's
+// the handle. Every other option is resolved per call, layered over the handle's
 // defaults.
 //
-// Contradictory combinations are reported as CodeInvalidArgument at call time —
-// an option is never silently ignored. Each interface method documents the
-// options that apply to it; passing an option a method does not support is a
-// programming error, not a no-op.
+// Each interface method documents the options that apply to it; an option a
+// method does not use is silently ignored. Only combinations of mutually
+// incompatible options are rejected, with CodeInvalidArgument (for example
+// [WithOperation] together with [WithOplog]).
 type Option func(*options)
 
 // Defaults applied by [getDefaultOptions].
@@ -345,8 +345,6 @@ func WithQueryTimeout(d time.Duration) Option {
 // fails with CodeInvalidArgument rather than writing a plaintext payload. Set
 // once at startup from the crypto subsystem; requiring it per call would leak
 // deployment infrastructure into every repository.
-//
-// Has effect only in [New] / [NewSwapSafe].
 func WithOplogWrapper(w wrapping.Wrapper) Option {
 	return func(o *options) { o.withOplogWrapper = w }
 }
@@ -368,9 +366,6 @@ func WithOplogKeyID(keyID string) Option {
 // match the placeholders in where.
 //
 // The layer owns parameterization; the caller owns the predicate's meaning.
-//
-// Use on reads to narrow a lookup, and on [Writer.Update] / [Writer.Delete] as an
-// arbitrary guard beyond the version compare-and-swap of [WithVersion].
 func WithWhereClause(where string, args ...any) Option {
 	return func(o *options) {
 		o.withWhereClause = where
@@ -383,7 +378,7 @@ func WithWhereClause(where string, args ...any) Option {
 // Use for relay batches, reconciler sweeps and paginated list APIs — anything
 // that must not materialize an unbounded result set.
 //
-// Applies to [Reader.SearchWhere].
+// Applies to [Reader.FindWhere].
 func WithLimit(n int) Option {
 	return func(o *options) { o.withLimit = n }
 }
@@ -393,7 +388,7 @@ func WithLimit(n int) Option {
 // Required for any paged read to be correct, for FIFO draining, and for ordered
 // audit reads ("version asc"). Without it row order is undefined.
 //
-// Applies to [Reader.SearchWhere].
+// Applies to [Reader.FindWhere].
 func WithOrder(order string) Option {
 	return func(o *options) { o.withOrder = order }
 }
@@ -419,8 +414,6 @@ func WithTableName(name string) Option {
 //
 // Use on every partial update. Maps directly onto protobuf FieldMask semantics.
 // Must be disjoint from [WithNullPaths]; overlap is CodeInvalidArgument.
-//
-// Applies to [Writer.Update].
 func WithFieldMasks(cols ...string) Option {
 	return func(o *options) { o.withFieldMasks = cols }
 }
@@ -432,8 +425,6 @@ func WithFieldMasks(cols ...string) Option {
 // "not in the mask".
 //
 // Must be disjoint from [WithFieldMasks]; overlap is CodeInvalidArgument.
-//
-// Applies to [Writer.Update].
 func WithNullPaths(cols ...string) Option {
 	return func(o *options) { o.withNullPaths = cols }
 }
@@ -489,7 +480,7 @@ func WithOnConflict(oc OnConflict) Option {
 // Only meaningful inside a transaction: a lock taken outside one is released
 // immediately.
 //
-// Applies to [Reader.LookupByID], [Reader.LookupWhere] and [Reader.SearchWhere].
+// Applies to [Reader.LookupByID], [Reader.LookupWhere] and [Reader.FindWhere].
 func WithLockForUpdate(mode LockMode) Option {
 	return func(o *options) { o.withLockForUpdate = mode }
 }
@@ -499,8 +490,6 @@ func WithLockForUpdate(mode LockMode) Option {
 // Required to use [WithVersion] and [WithOnConflict] correctly: zero rows is how
 // a stale compare-and-swap and a conflict no-op are observed. Without it the
 // distinction is invisible to the caller.
-//
-// Applies to every [Writer] mutation.
 func WithReturnRowsAffected(n *int64) Option {
 	return func(o *options) { o.withReturnRowsAffected = n }
 }
@@ -512,25 +501,17 @@ func WithReturnRowsAffected(n *int64) Option {
 // WithBeforeWrite registers a hook run immediately before the write's statement,
 // inside the write's transaction. A non-nil return aborts the write.
 //
-// Use for normalization and cross-row preconditions that must not be bypassable
-// at an individual call site. The hook receives the transaction-scoped Reader and
-// Writer, so it may query and mutate atomically with the write it guards.
-//
-// Applies to [Writer.Create], [Writer.Update] and [Writer.Delete]. Never invoked
-// by [Writer.DeleteWhere] or [Writer.Exec].
+// Cannot be combined with [WithOplog]; passing both is CodeInvalidArgument.
 func WithBeforeWrite(fn BeforeWriteFn) Option {
 	return func(o *options) { o.withBeforeWrite = fn }
 }
 
 // WithAfterWrite registers a hook run after a successful write, inside the same
-// transaction. A non-nil return rolls the write back atomically.
+// transaction. A non-nil return triggers a rollback of the entire transaction.
 //
-// This is how an application performs an effect that must commit with the write
-// and never separately: an outbox enqueue, an audit row, a derived-state update.
-// The layer guarantees the atomicity and knows nothing about what the hook does.
-//
-// Applies to [Writer.Create], [Writer.Update] and [Writer.Delete]. Never invoked
-// by [Writer.DeleteWhere] or [Writer.Exec].
+// When [WithOperation] is also set, it is filled before this hook runs, so the
+// hook may act on the recorded descriptor (e.g. batch it into an outbox).
+// Cannot be combined with [WithOplog]; passing both is CodeInvalidArgument.
 func WithAfterWrite(fn AfterWriteFn) Option {
 	return func(o *options) { o.withAfterWrite = fn }
 }
@@ -540,20 +521,16 @@ func WithAfterWrite(fn AfterWriteFn) Option {
 //
 // Use for rules that do not belong on the model: request-scoped, cross-aggregate
 // or policy-derived. It is additive — it does not replace the model's validator.
-//
-// Applies to [Writer.Create], [Writer.Update] and [Writer.Delete].
 func WithVetForWrite(fn VetForWriteFn) Option {
 	return func(o *options) { o.withVetForWrite = fn }
 }
 
-// WithSkipVetForWrite bypasses both validation paths — the model's
-// core.VetForWriter and any [WithVetForWrite] validator — for a single call.
+// WithSkipVetForWrite bypasses any vetting before writing (both the model's
+// core.VetForWriter and any additional [WithVetForWrite] option).
 //
 // A controlled, auditable escape hatch for trusted system and migration writes.
 // Never a default: every use is a claim that the value was validated elsewhere,
 // and should be reviewable as such.
-//
-// Applies to [Writer.Create], [Writer.Update] and [Writer.Delete].
 func WithSkipVetForWrite() Option {
 	return func(o *options) { o.withSkipVetForWrite = true }
 }
@@ -565,22 +542,12 @@ func WithSkipVetForWrite() Option {
 // WithRetryLimit bounds the number of retries [Writer.DoTx] performs after the
 // initial attempt. Default [DefaultRetryLimit]. Exhaustion returns
 // CodeUnavailable wrapping the last cause.
-//
-// Tune per call site by expected contention: a hot aggregate warrants more
-// attempts than a cold one.
-//
-// Applies to [Writer.DoTx].
 func WithRetryLimit(n int) Option {
 	return func(o *options) { o.withRetryLimit = n }
 }
 
 // WithBackoff selects the delay curve between retry attempts. Default is
 // [ConstBackoff] with [DefaultBackoffWait].
-//
-// Use [ExpBackoff] for anything concurrent: its full jitter is what stops
-// uncoordinated retries from synchronizing into a thundering herd.
-//
-// Applies to [Writer.DoTx].
 func WithBackoff(b Backoff) Option {
 	return func(o *options) { o.withBackoff = b }
 }
@@ -593,8 +560,6 @@ func WithBackoff(b Backoff) Option {
 //
 // The default classifier retries CodeStaleVersion, CodeSerializationFailure,
 // CodeDeadlock and CodeTicketAlreadyRedeemed.
-//
-// Applies to [Writer.DoTx].
 func WithRetryable(fn RetryableFn) Option {
 	return func(o *options) { o.withRetryable = fn }
 }
@@ -606,8 +571,6 @@ func WithRetryable(fn RetryableFn) Option {
 // locking cannot protect, and [IsolationReadOnlyDeferrable] for long
 // conflict-free reports. The choice is the application's; the layer only applies
 // it.
-//
-// Applies to [Writer.DoTx].
 func WithTxIsolation(level IsolationLevel) Option {
 	return func(o *options) { o.withTxIsolation = level }
 }
@@ -616,8 +579,6 @@ func WithTxIsolation(level IsolationLevel) Option {
 // the transaction can be routed to a replica.
 //
 // Use for reports, list endpoints and verification passes.
-//
-// Applies to [Writer.DoTx].
 func WithReadOnly() Option {
 	return func(o *options) { o.withReadOnly = true }
 }
@@ -642,8 +603,6 @@ func WithReadOnly() Option {
 // Use it for a sub-operation whose failure should not cost the transaction — an
 // optional enrichment, a best-effort side write. Join (the default) is correct
 // whenever the sub-operation is part of the same invariant.
-//
-// Applies to [Writer.DoTx].
 func WithSavepoint() Option {
 	return func(o *options) { o.withSavepoint = true }
 }
@@ -657,8 +616,6 @@ func WithSavepoint() Option {
 // Required for any read that feeds a versioned write: a compare-and-swap guard
 // computed from a lagging replica produces either a spurious conflict or a lost
 // update. Also the way to bypass a cache that fronts replica reads.
-//
-// Applies to every [Reader] method.
 func WithPrimary() Option {
 	return func(o *options) { o.withPrimary = true }
 }
@@ -669,8 +626,6 @@ func WithPrimary() Option {
 // This is the read-your-writes primitive: capture the commit LSN of a write, then
 // pass it to the follow-up read. The layer provides the wait; how long to wait
 // and when to pin to the primary instead is the application's policy.
-//
-// Applies to every [Reader] method.
 func WithLSNWait(lsn string, timeout time.Duration) Option {
 	return func(o *options) {
 		o.withLSN = lsn
@@ -683,12 +638,10 @@ func WithLSNWait(lsn string, timeout time.Duration) Option {
 // §8.7 — Oplog / audit
 // ---------------------------------------------------------------------------
 
-// WithDomain selects the audit shard: the entry, metadata and ticket tables, the
-// scope within which entry versions are ordered, and the hash chain the entry
-// links into. Default [DefaultDomain].
+// WithDomain selects the audit domain shard (default [DefaultDomain]).
 //
 // Mutual exclusion is per domain, so two transactions in different domains never
-// contend for a sequence number. Resources whose mutations must be totally
+// compete for a sequence number. Resources whose mutations must be totally
 // ordered relative to each other must therefore share a domain — one domain per
 // package is the intended granularity.
 //
@@ -707,9 +660,10 @@ func WithDomain(domain string) Option {
 // boundary in the log. Collect the descriptors during the transaction and append
 // a single entry at the end.
 //
-// Mutually exclusive with [WithOplog]; passing both is CodeInvalidArgument.
+// The descriptor is filled before [WithAfterWrite] runs, so an after-write hook
+// may act on it.
 //
-// Applies to every [Writer] mutation.
+// Mutually exclusive with [WithOplog]; passing both is CodeInvalidArgument.
 func WithOperation(op *pbs.Operation) Option {
 	return func(o *options) { o.withOperation = op }
 }
@@ -721,20 +675,15 @@ func WithOperation(op *pbs.Operation) Option {
 // [WithOplogWrapper] on the handle; without it the write fails rather than
 // storing a plaintext payload.
 //
-// Mutually exclusive with [WithOperation]; passing both is CodeInvalidArgument.
-//
-// Applies to every [Writer] mutation.
+// Mutually exclusive with [WithOperation], passing both is CodeInvalidArgument.
+// Cannot be combined with [WithAfterWrite] or [WithBeforeWrite]: the [WithOplog] option
+// is essentially equivalent to a pre-defined set of hooks that handles oplog audits.
 func WithOplog() Option {
 	return func(o *options) { o.withOplog = true }
 }
 
-// WithOplogMetadata attaches queryable key/value context — actor, request id,
-// scope — to an audit entry.
-//
-// Metadata is covered by the entry's chain hash, so it is exactly as
-// tamper-evident as the payload itself.
-//
-// Applies to audit appends and to any write carrying [WithOplog].
+// WithOplogMetadata attaches queryable key/value context (eg. actor, request id,
+// scope) to an audit entry.
 func WithOplogMetadata(md map[string]string) Option {
 	return func(o *options) { o.withOplogMetadata = md }
 }

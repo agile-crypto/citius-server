@@ -129,8 +129,8 @@ func (s *SwapSafeDB) LookupWhere(ctx context.Context, dest any, where string, ar
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
-// SearchWhere shadows [DB.SearchWhere] under the read lock. Semantics are
-// identical; see [Reader.SearchWhere].
+// FindWhere shadows [DB.FindWhere] under the read lock. Semantics are
+// identical; see [Reader.FindWhere].
 //
 // Available options:
 //   - [WithTableName]     — override the GORM-derived table name.
@@ -141,8 +141,8 @@ func (s *SwapSafeDB) LookupWhere(ctx context.Context, dest any, where string, ar
 //   - [WithQueryTimeout]  — per-call statement deadline.
 //   - [WithPrimary]       — force the read to the primary, bypassing replicas.
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
-func (s *SwapSafeDB) SearchWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
-	const op errors.Op = "dbv2.(*SwapSafeDB).SearchWhere"
+func (s *SwapSafeDB) FindWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
+	const op errors.Op = "dbv2.(*SwapSafeDB).FindWhere"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 

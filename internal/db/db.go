@@ -4,8 +4,6 @@ import (
 	"context"
 
 	"gorm.io/gorm"
-
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // DB wraps a *gorm.DB and implements [ReadWriter].
@@ -151,6 +149,3 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
 	panic("not implemented")
 }
-
-// Ensure import is used.
-var _ = errors.CodeInternal

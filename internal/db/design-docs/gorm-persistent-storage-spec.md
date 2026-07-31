@@ -83,7 +83,7 @@ on; `*gorm.DB` never appears in its signatures.
 |---|---|
 | `LookupByID(ctx, dest any, id string, opt ...Option) error` | Fetch one row by primary key. `ErrRecordNotFound` when absent. |
 | `LookupWhere(ctx, dest any, where string, args []any, opt ...Option) error` | Fetch **one** row by predicate. `ErrRecordNotFound` when absent; `ErrMultipleRecords` when the predicate is ambiguous. |
-| `SearchWhere(ctx, dest any, where string, args []any, opt ...Option) error` | Fetch many rows into a slice. An empty result is **not** an error. |
+| `FindWhere(ctx, dest any, where string, args []any, opt ...Option) error` | Fetch many rows into a slice. An empty result is **not** an error. |
 | `Query(ctx, dest any, sql string, args []any, opt ...Option) error` | Parameterized raw `SELECT` scanned into `dest`. The safe escape valve that keeps `*gorm.DB` out of callers. |
 | `ScanRows(ctx, sql string, args []any, fn func(Rows) error, opt ...Option) error` | Streaming scan for result sets too large to materialize. `Rows` is a layer-owned interface (`Next`, `Scan`, `Err`), not `*sql.Rows`. |
 | `IsTx() bool` | Reports whether this handle is transaction-scoped. Lets a repository method join a caller's transaction rather than opening its own. |
@@ -102,9 +102,9 @@ invariants structurally true rather than conventional.
 | Method | Role |
 |---|---|
 | `Create(ctx, value any, opt ...Option) error` | INSERT. `ErrConflict` on unique violation, unless `WithOnConflict` absorbs it. |
-| `Update(ctx, value any, opt ...Option) error` | UPDATE. `ErrRecordNotFound` when the key is absent; `ErrStaleVersion` when a compare-and-swap guard matched zero rows. **These are distinct outcomes** and callers branch on them differently. |
-| `Delete(ctx, value any, opt ...Option) error` | DELETE by primary key. `ErrRecordNotFound` when no row matches; `ErrStaleVersion` under a version guard. |
-| `DeleteWhere(ctx, model any, where string, args []any, opt ...Option) error` | Bulk DELETE. Hook-free and vet-free **by contract** — this is documented, not incidental. Zero rows deleted is not an error. |
+| `Update(ctx, value any, opt ...Option) error` | UPDATE. `ErrStaleVersion` when `WithVersion` is supplied and the compare-and-swap matched zero rows (including when the row does not exist); `ErrRecordNotFound` when it matched zero rows without `WithVersion`. **The code depends on whether a version guard was requested, not on why the row was unaffected**, and callers branch on it differently. |
+| `Delete(ctx, value any, opt ...Option) error` | DELETE by primary key. `ErrStaleVersion` when `WithVersion` is supplied and the compare-and-swap matched zero rows; `ErrRecordNotFound` when it matched zero rows without `WithVersion`. |
+| `DeleteWhere(ctx, model any, where string, args []any, opt ...Option) error` | Bulk DELETE. `model` supplies table resolution only; hook and validation options are not among the ones it documents as supported, so passing them is a no-op (§8). Zero rows deleted is not an error. |
 | `Exec(ctx, sql string, args []any, opt ...Option) error` | Parameterized raw DML. |
 | `DoTx(ctx, handler TxHandler, opt ...Option) error` | Retryable transactional unit of work (§6). |
 | `AdvisoryLock(ctx, key uint64, opt ...Option) (unlock func() error, err error)` | Cross-process mutual exclusion via Postgres advisory locks. Blocks until acquired or `ctx` expires. |
@@ -231,7 +231,7 @@ before a migration runs. The layer invokes the hook; it contains no checks itsel
 | `DB` | Plain `ReadWriter` over `*gorm.DB`, plus `Ping`, `Close`, `Migrator()`, `Ticketer()`, `Oplog()`. No mutex. Use in tests and single-node services. |
 | `SwapSafeDB` | Embeds `*DB` and adds a `sync.RWMutex`. Every `Reader`/`Writer` method delegates under `RLock`; `Swap(ctx, *gorm.DB)` takes the exclusive lock, drains in-flight calls, replaces the handle, releases, then closes the old one. For credential rotation, replica promotion, and failover. Both types satisfy `ReadWriter`, so the choice is a deployment concern invisible to repositories. |
 | `Escape(fn func(*gorm.DB, ...Option) error, opt ...Option) error` | The last-resort raw-GORM hatch on both types (read-locked on `SwapSafeDB`). Repository layer only, never the service layer. Every call site is a standing request for a first-class option; new ones require justification in review. |
-| Generic helpers | `LookupBy[T]`, `LookupWhere[T]`, `SearchWhere[T]`, `Create[T]`, `Update[T]`, `Delete[T]`, `DeleteWhere[T]` — compile-time type safety over the `any`-typed interface methods (Go forbids generic interface methods, so the interfaces stay `any` and remain mockable). Each accepts `Reader`/`Writer`, so it works identically against `*DB`, `*SwapSafeDB`, a tx-scoped handle, or a mock. |
+| Generic helpers | `LookupBy[T]`, `LookupWhere[T]`, `FindWhere[T]`, `Create[T]`, `Update[T]`, `Delete[T]`, `DeleteWhere[T]` — compile-time type safety over the `any`-typed interface methods (Go forbids generic interface methods, so the interfaces stay `any` and remain mockable). Each accepts `Reader`/`Writer`, so it works identically against `*DB`, `*SwapSafeDB`, a tx-scoped handle, or a mock. |
 
 **Resource contract.** The layer requires of a stored struct only GORM's `Tabler`
 (`TableName() string`). Optionally, a model may implement `core.VetForWriter`
@@ -289,7 +289,7 @@ unmakeable. Distinguishing them requires the layer to know whether a version gua
 
 ## 5. Write execution order
 
-Canonical for `Create`, `Update`, `Delete`. `DeleteWhere` and `Exec` skip steps 2, 3, 6 and 7 by
+Canonical for `Create`, `Update`, `Delete`. `DeleteWhere` and `Exec` skip steps 2, 3 and 7 by
 contract.
 
 ```
@@ -303,13 +303,22 @@ contract.
                                      version CAS / ON CONFLICT / locking clause /
                                      query timeout applied here
 5. Outcome                           rows affected published via WithReturnRowsAffected;
-                                     0 rows under a version guard ⇒ ErrStaleVersion;
-                                     0 rows without one ⇒ ErrRecordNotFound
-6. WithAfterWrite hook               fn(ctx, r, w, value) in the SAME transaction;
+                                     0 rows ⇒ ErrStaleVersion when WithVersion was
+                                     supplied, ErrRecordNotFound otherwise — the code
+                                     depends on whether a version guard was requested,
+                                     not on why the statement affected no rows
+6. Audit recording                   WithOperation fills the caller's operation
+                                     descriptor, or WithOplog writes the audit entry
+                                     directly (§7)
+7. WithAfterWrite hook               fn(ctx, r, w, value) in the SAME transaction;
                                      a non-nil return rolls the write back atomically
-7. Audit                             WithOplog appends an entry now, or WithOperation
-                                     records the operation for the caller to batch (§7)
 ```
+
+Step 6 runs before step 7 so that an after-write hook can act on the operation descriptor
+`WithOperation` just filled — batching it into an outbox, for instance. `WithOplog` cannot be
+combined with `WithBeforeWrite` or `WithAfterWrite`: it is itself a fixed pair of hooks that
+performs the audit write, and mixing it with caller-supplied hooks would let a hook run outside
+the audited unit of work. Passing `WithOplog` together with either is `ErrInvalidArgument`.
 
 Both hooks receive `ctx` and the transaction-scoped `Reader`/`Writer`. This is the change that
 makes them useful: v1's `func(any) error` signature could not perform a transactional write, so
@@ -656,9 +665,10 @@ system, and each is deferred deliberately (§10) rather than half-implemented.
 ## 8. Options
 
 `Option` is `func(*options)`. Construction options are resolved once by `New`/`NewSwapSafe` and
-frozen on the handle; all others are resolved per call. Contradictory combinations are
-`ErrInvalidArgument` at call time, never silently ignored, and every interface method documents
-the options that apply to it.
+frozen on the handle; all others are resolved per call. Every interface method documents the
+options that apply to it; an option a method does not use is silently ignored, not an error.
+Only combinations of *mutually incompatible* options are rejected with `ErrInvalidArgument` — for
+example `WithOperation` together with `WithOplog`, or `WithOplog` together with either write hook.
 
 ### 8.1 Construction (`New`, `NewSwapSafe`)
 
@@ -690,7 +700,7 @@ the options that apply to it.
 |---|---|---|
 | `WithFieldMasks(cols...)` | Writes exactly the named columns — defeats GORM's zero-value ambiguity (a `false`/`0`/`""` silently not written) and full-row clobbering. Also recorded in the oplog operation, without which replaying an `UPDATE` is wrong | Every partial update. Maps directly onto protobuf `FieldMask` semantics |
 | `WithNullPaths(cols...)` | Explicitly sets columns to `NULL` — the other half of correct partial updates | Clearing optional fields. **Must be disjoint from `WithFieldMasks`**; overlap is `ErrInvalidArgument` |
-| `WithVersion(&v, WithVersionColumn(name))` | Compare-and-swap on a version column with increment on success; zero rows ⇒ `ErrStaleVersion`. Prevents lost updates (#2) and makes read-modify-write safe. Column name is a parameter (default `version`), so no base type is imposed on the model | Every read-modify-write on a contended aggregate. A repository should make it mandatory for its aggregate rather than leaving it to callers |
+| `WithVersion(&v, WithVersionColumn(name))` | Compare-and-swap on a version column with increment on success; zero rows ⇒ `ErrStaleVersion`, unconditionally — including when the row does not exist, since the code is determined by whether the guard was requested, not by why the statement affected no rows. Prevents lost updates (#2) and makes read-modify-write safe. Column name is a parameter (default `version`), so no base type is imposed on the model | `Update` and `Delete`, on every read-modify-write or removal of a contended aggregate; a repository should make it mandatory rather than leaving it to callers |
 | `WithOnConflict(target, action)` | `ON CONFLICT <target> DO NOTHING` or `DO UPDATE SET <cols>` ⇒ **idempotent insert** | Idempotency-key reservation, oplog/outbox dedup, creates on a natural unique key, migration seeding. Answers ambiguous commit (#3) and duplicate processing (#4) |
 | `WithLockForUpdate(mode)` | `FOR UPDATE`, `FOR UPDATE SKIP LOCKED`, `FOR UPDATE NOWAIT` | High-contention rows where optimistic retries thrash; `SKIP LOCKED` for work-queue claiming without workers queueing behind one another. When to prefer pessimistic locking is the application's contention decision |
 | `WithReturnRowsAffected(*int64)` | Exposes the rows-affected count to the caller | Required to *use* `WithVersion` and `WithOnConflict` correctly — it is how "stale CAS" and "conflict no-op" are observed |
@@ -699,8 +709,8 @@ the options that apply to it.
 
 | Option | What it enables | Where it is used |
 |---|---|---|
-| `WithBeforeWrite(fn func(ctx, Reader, Writer, any) error)` | A pre-write check or effect **inside the write's transaction**; a non-nil return aborts the write | Normalization, cross-row preconditions that must not be bypassable at a call site |
-| `WithAfterWrite(fn func(ctx, Reader, Writer, any) error)` | A post-write effect **in the same transaction**, rolled back atomically on error | Transactional outbox enqueue, audit rows, derived-state updates. The layer guarantees atomicity; it does not know what the hook does |
+| `WithBeforeWrite(fn func(ctx, Reader, Writer, any) error)` | A pre-write check or effect **inside the write's transaction**; a non-nil return aborts the write. Cannot be combined with `WithOplog` | Normalization, cross-row preconditions that must not be bypassable at a call site |
+| `WithAfterWrite(fn func(ctx, Reader, Writer, any) error)` | A post-write effect **in the same transaction**, rolled back atomically on error; runs after `WithOperation` has filled its descriptor, so the hook may act on it. Cannot be combined with `WithOplog` | Transactional outbox enqueue, audit rows, derived-state updates. The layer guarantees atomicity; it does not know what the hook does |
 | `WithVetForWrite(fn func(ctx, core.WriteOp, any) error)` | Caller-supplied validation at the write choke point, additional to the model's own `core.VetForWriter` | Rules that do not belong on the model: request-scoped, cross-aggregate, or policy-derived |
 | `WithSkipVetForWrite()` | A controlled, auditable bypass of both validation paths | Trusted system and migration writes only — never a default, and every use is reviewable |
 
@@ -730,8 +740,8 @@ additive, not a replacement.
 | Option | What it enables | Where it is used |
 |---|---|---|
 | `WithDomain(domain)` | Selects the shard: the entry/metadata/ticket tables, the `version` ordering scope, and the hash chain (default `global`) | Every oplog call. One domain per package or per group of resources that must be mutually ordered |
-| `WithOperation(*pbs.Operation)` | Fills a caller-owned operation descriptor (op type, resolved table name, encoded value, field masks) instead of writing an entry, so several mutations can be emitted as **one entry per transaction** | Multi-mutation transactions — the recommended default. Mutually exclusive with `WithOplog` |
-| `WithOplog()` | Acquires a ticket, builds a one-operation entry, appends and redeems, all in the write's transaction | Genuinely single-mutation transactions only |
+| `WithOperation(*pbs.Operation)` | Fills a caller-owned operation descriptor (op type, resolved table name, encoded value, field masks) instead of writing an entry, so several mutations can be emitted as **one entry per transaction**. Filled before `WithAfterWrite` runs, so the hook may act on it | Multi-mutation transactions — the recommended default. Mutually exclusive with `WithOplog` |
+| `WithOplog()` | Acquires a ticket, builds a one-operation entry, appends and redeems, all in the write's transaction | Genuinely single-mutation transactions only. Mutually exclusive with `WithOperation`, `WithBeforeWrite` and `WithAfterWrite` — it is itself a fixed pair of hooks performing the audit write |
 | `WithOplogMetadata(map[string]string)` | Attaches queryable key/value context (actor, request id, scope) to the entry; included in the chain hash, so it is as tamper-evident as the payload | `Oplog.Append`, and per-write when using `WithOplog` |
 | `WithOplogKeyID(keyID)` | Per-operation override of the wrapping key | Key-rotation windows |
 | `WithTicket(*Ticket)` | Supplies an already-acquired reservation to a write that would otherwise fetch its own | Composing several writes and one entry under one reservation; passing a reservation across repository boundaries |
@@ -754,7 +764,7 @@ Reaffirmed. The layer stops at the primitive; the application composes the behav
 
 | Application-level concern | What the layer provides instead |
 |---|---|
-| Reconcilers / level-triggered recovery loops | `SearchWhere` + `WithLimit`/`WithOrder` + `WithVersion` transitions |
+| Reconcilers / level-triggered recovery loops | `FindWhere` + `WithLimit`/`WithOrder` + `WithVersion` transitions |
 | Durable state machines | a version column, field-mask updates, `ErrStaleVersion` |
 | Outbox **relay**, publishers, consumers | in-tx oplog/outbox **write** + after-hooks |
 | Saga orchestration and compensation | atomic transactions + typed errors |

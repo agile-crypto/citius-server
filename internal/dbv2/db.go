@@ -19,13 +19,9 @@ import (
 // A DB is safe for concurrent use to the extent that the underlying *gorm.DB is;
 // what it does not tolerate is the handle being replaced underneath it.
 type DB struct {
-	// underlying is the GORM handle. Inside a transaction it is the
-	// transaction-scoped handle, which is what makes every write in a unit of
-	// work — including the audit entry — part of the same transaction.
+	// underlying GORM handle
 	underlying *gorm.DB
-
-	// opts is resolved once at construction and treated as immutable. Per-call
-	// options are layered over it by [getOptsFrom], never written back.
+	// resolved once at construction and immutable after
 	opts options
 }
 
@@ -38,8 +34,8 @@ var _ ReadWriter = (*DB)(nil)
 // logger, and confirms connectivity with [DB.Ping] before returning — so a
 // non-nil DB is always a live one.
 //
-// dialector keeps the layer driver-agnostic: PostgreSQL is the deployment target
-// and SQLite is used in tests, but neither driver is imported here. Capabilities
+// dialector keeps the layer driver-agnostic (eg. PostgreSQL is the deployment target
+// and SQLite is used in tests, but neither driver is imported here). Capabilities
 // the active dialect cannot provide fail with CodeNotImplemented at call time
 // rather than degrading silently.
 //
@@ -102,11 +98,7 @@ func (db *DB) Ping(ctx context.Context, opt ...Option) error {
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
-// Close closes the underlying sql.DB, releasing all pooled connections.
-//
-// After Close every operation on this handle fails. Close is not safe to call
-// concurrently with in-flight operations on a bare *DB; use [SwapSafeDB] where
-// that ordering cannot be guaranteed.
+// Close closes the underlying sql.DB, releasing all pooled connections (see sql.DB doc)
 //
 // Available options:
 //   - None.
@@ -150,7 +142,7 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
-// SearchWhere implements [Reader.SearchWhere]: it populates the slice dest with
+// FindWhere implements [Reader.FindWhere]: it populates the slice dest with
 // every row matching where/args. An empty result is not an error.
 //
 // Available options:
@@ -162,8 +154,8 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 //   - [WithQueryTimeout]  — per-call statement deadline.
 //   - [WithPrimary]       — force the read to the primary, bypassing replicas.
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
-func (db *DB) SearchWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
-	const op errors.Op = "dbv2.(*DB).SearchWhere"
+func (db *DB) FindWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
+	const op errors.Op = "dbv2.(*DB).FindWhere"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
@@ -240,8 +232,10 @@ func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 
 // Update implements [Writer.Update]: it writes value back by primary key.
 //
-// Returns CodeNotFound when the key is absent and CodeStaleVersion when a
-// [WithVersion] guard matched zero rows — distinct outcomes, deliberately.
+// Returns CodeStaleVersion when [WithVersion] is supplied and the statement
+// affects zero rows, and CodeNotFound when it affects zero rows without
+// [WithVersion]. The code depends on whether a version guard was requested, not
+// on whether the row exists.
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -291,8 +285,7 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 }
 
 // DeleteWhere implements [Writer.DeleteWhere]: a bulk delete of every row
-// matching where/args. Zero rows deleted is not an error, and hooks and
-// validation are never invoked.
+// matching where/args. Zero rows deleted is not an error.
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -308,8 +301,7 @@ func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []a
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
-// Exec implements [Writer.Exec]: a parameterized raw DML statement. Hooks,
-// validation and audit do not apply.
+// Exec implements [Writer.Exec]: a parameterized raw DML statement.
 //
 // Available options:
 //   - [WithReturnRowsAffected] — expose the rows-affected count.

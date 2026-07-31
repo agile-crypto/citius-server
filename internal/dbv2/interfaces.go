@@ -68,7 +68,7 @@ type Reader interface {
 	//   - [WithLSNWait]        — wait for a replica to catch up before reading.
 	LookupWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error
 
-	// SearchWhere populates dest (a pointer to a slice of GORM models) with every
+	// FindWhere populates dest (a pointer to a slice of GORM models) with every
 	// row matching where/args.
 	//
 	// An empty result is not an error: dest is left as an empty slice.
@@ -82,7 +82,7 @@ type Reader interface {
 	//   - [WithQueryTimeout]   — per-call statement deadline.
 	//   - [WithPrimary]        — force the read to the primary, bypassing replicas.
 	//   - [WithLSNWait]        — wait for a replica to catch up before reading.
-	SearchWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error
+	FindWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error
 
 	// Query runs a parameterized raw SELECT and scans the result into dest,
 	// which may be a struct pointer or a pointer to a slice.
@@ -143,21 +143,27 @@ type Reader interface {
 //
 // Create, Update and Delete all follow the same order:
 //
-//	1. circuit breaker            — CodeUnavailable if open, no statement issued
-//	2. [WithBeforeWrite] hook     — non-nil return aborts the write
-//	3. validation                 — core.VetForWriter on the model, then any
-//	                                [WithVetForWrite] fn, unless [WithSkipVetForWrite]
-//	4. the statement              — field masks, null paths, predicates, version
-//	                                CAS, ON CONFLICT and locking applied here
-//	5. outcome                    — rows affected published via [WithReturnRowsAffected];
-//	                                zero rows under a version guard is CodeStaleVersion,
-//	                                zero rows without one is CodeNotFound
-//	6. [WithAfterWrite] hook      — runs in the same transaction; a non-nil return
-//	                                rolls the write back atomically
-//	7. audit                      — [WithOplog] appends an entry, or [WithOperation]
-//	                                records the mutation for the caller to batch
+//  1. circuit breaker            — CodeUnavailable if open, no statement issued
+//  2. [WithBeforeWrite] hook     — non-nil return aborts the write
+//  3. validation                 — core.VetForWriter on the model, then any
+//     [WithVetForWrite] fn, unless [WithSkipVetForWrite]
+//  4. the statement              — field masks, null paths, predicates, version
+//     CAS, ON CONFLICT and locking applied here
+//  5. outcome                    — rows affected published via [WithReturnRowsAffected];
+//     zero rows is CodeStaleVersion when [WithVersion] was supplied,
+//     CodeNotFound otherwise
+//  6. audit recording            — [WithOperation] fills the caller's operation
+//     descriptor, or [WithOplog] writes the audit entry directly
+//  7. [WithAfterWrite] hook      — runs in the same transaction; a non-nil return
+//     rolls the write back atomically
 //
-// DeleteWhere and Exec skip steps 2, 3 and 6 by contract.
+// Step 6 runs before step 7 so that an after-write hook can act on the recorded
+// operation (e.g. batch it into an outbox). [WithOplog] cannot be combined with
+// [WithBeforeWrite] or [WithAfterWrite] — it is itself a fixed pair of hooks that
+// handles the audit write, and mixing it with caller-supplied hooks would let a
+// hook run outside the audited unit of work.
+//
+// DeleteWhere and Exec skip steps 2, 3 and 7.
 type Writer interface {
 	// Create inserts value into the database.
 	//
@@ -182,10 +188,12 @@ type Writer interface {
 
 	// Update writes value back to the database, keyed by its primary key.
 	//
-	// Returns CodeNotFound when no row carries the key, and CodeStaleVersion when
-	// a [WithVersion] compare-and-swap guard matched zero rows. These are
-	// distinct outcomes: the first means the resource is gone, the second means
-	// the caller lost a race and should re-read and retry.
+	// Returns CodeStaleVersion when [WithVersion] is supplied and the
+	// compare-and-swap matched zero rows — including when the row does not exist
+	// at all: the code is determined by whether a version guard was requested, not
+	// by why the statement affected no rows. Without [WithVersion], zero rows is
+	// CodeNotFound. Callers that need to guard a write should always pass
+	// [WithVersion], since it is the only way to receive CodeStaleVersion.
 	//
 	// Without [WithFieldMasks] the layer writes all non-zero fields, which is
 	// subject to GORM's zero-value ambiguity — pass a field mask for any partial
@@ -213,8 +221,9 @@ type Writer interface {
 
 	// Delete removes the row identified by value's primary key.
 	//
-	// Returns CodeNotFound when no row matches, and CodeStaleVersion when a
-	// [WithVersion] guard matched zero rows.
+	// Returns CodeStaleVersion when [WithVersion] is supplied and the statement
+	// affects zero rows, and CodeNotFound when it affects zero rows without
+	// [WithVersion].
 	//
 	// Available options:
 	//   - [WithTableName]           — override the GORM-derived table name.
@@ -235,12 +244,7 @@ type Writer interface {
 	Delete(ctx context.Context, value any, opt ...Option) error
 
 	// DeleteWhere removes every row matching where/args. model is an empty struct
-	// instance used only for table resolution.
-	//
-	// Deleting zero rows is not an error. DeleteWhere is hook-free and vet-free
-	// by contract: [WithBeforeWrite], [WithAfterWrite], [WithVetForWrite] and
-	// per-row validation are never invoked, because there is no single model
-	// instance to hand them. This is a documented guarantee, not an oversight.
+	// instance used only for table resolution. Deleting zero rows is not an error.
 	//
 	// Available options:
 	//   - [WithTableName]           — override the GORM-derived table name.
@@ -256,8 +260,7 @@ type Writer interface {
 	// Exec runs a parameterized raw DML statement (INSERT/UPDATE/DELETE/DDL).
 	//
 	// Like [Reader.Query] this is the safe raw surface: the layer owns
-	// parameterization. Hooks, validation and audit do not apply — a caller that
-	// needs them must use the structured methods.
+	// parameterization.
 	//
 	// Available options:
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.

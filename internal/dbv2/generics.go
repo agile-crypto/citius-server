@@ -63,7 +63,7 @@ func LookupWhere[T any](ctx context.Context, r Reader, where string, args []any,
 	return nil, errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
-// SearchWhere fetches every row matching where/args and returns them as a typed
+// FindWhere fetches every row matching where/args and returns them as a typed
 // slice.
 //
 // Returns an empty slice, not an error, when nothing matches.
@@ -80,10 +80,10 @@ func LookupWhere[T any](ctx context.Context, r Reader, where string, args []any,
 //
 // Example:
 //
-//	pending, err := dbv2.SearchWhere[Key](ctx, r, "state = ?", []any{statePending},
+//	pending, err := dbv2.FindWhere[Key](ctx, r, "state = ?", []any{statePending},
 //	    dbv2.WithOrder("create_time asc"), dbv2.WithLimit(100))
-func SearchWhere[T any](ctx context.Context, r Reader, where string, args []any, opt ...Option) ([]*T, error) {
-	const op errors.Op = "dbv2.SearchWhere"
+func FindWhere[T any](ctx context.Context, r Reader, where string, args []any, opt ...Option) ([]*T, error) {
+	const op errors.Op = "dbv2.FindWhere"
 	return nil, errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
 }
 
@@ -115,8 +115,9 @@ func Create[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 
 // Update writes value back by primary key.
 //
-// Returns CodeNotFound when the key is absent and CodeStaleVersion when a
-// [WithVersion] guard matched zero rows.
+// Returns CodeStaleVersion when [WithVersion] is supplied and the statement
+// affects zero rows, and CodeNotFound when it affects zero rows without
+// [WithVersion].
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -175,8 +176,6 @@ func Delete[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 }
 
 // DeleteWhere removes every row of model type T matching where/args.
-//
-// Hooks and validation are not invoked; see [Writer.DeleteWhere].
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
