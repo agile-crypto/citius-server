@@ -4,40 +4,71 @@ package caas.storage.v1;
 
 option go_package = "github.ibm.com/citius/citius-server/gen/go/store;store";
 
-import "google/protobuf/timestamp.proto";
+import "server/timestamp/timestamp.proto";
 import "buf/validate/validate.proto";
+
+// Ticket represent a serial sequence counter for oplog entries. Tickets are used to order oplog entries
+// and ensure that they are applied in the correct sequence. Each ticket is associated with a specific
+// domain, which can be used for sharding and isolation of oplog entries.
+message Ticket {
+    // @gotags: gorm:"primary_key"
+    uint32 id = 1;
+    // Domain associated with the ticket (eg. used for sharding)
+    // @gotags: gorm:"not_null;unique"
+    string domain = 2;
+    // Version number for oplog ordering
+    // @gotags: gorm:"not_null"
+    uint32 version = 3;
+    // Hash of the oplog entry associated with the previous ticket
+    // @gotags: gorm:"not_null"
+    bytes prev_hash = 4;
+    // ID of the hash algorithm used to compute the prev_hash
+    // @gotags: gorm:"not_null"
+    string hash_algorithm = 5;
+    // @gotags: gorm:"not_null;default:current_timestamp"
+    caas.timestamp.v1.Timestamp create_time = 6;
+    // @gotags: gorm:"not_null;default:current_timestamp"
+    caas.timestamp.v1.Timestamp update_time = 7;
+}
+
 
 // OplogEntry represents an entry in the operation log. 
 // Entries are persisted in the database and used for auditing and recovery purposes.
 message OplogEntry {
     // @gotags: gorm:"primary_key"
     uint32 id = 1;
-    // @gotags: gorm:"not_null;autoCreateTime"
-    google.protobuf.Timestamp create_time = 2;
-    // @gotags: gorm:"not_null;autoUpdateTime"
-    google.protobuf.Timestamp update_time = 3;
-    // Version number for oplog ordering
+    // @gotags: gorm:"not_null;default:current_timestamp"
+    caas.timestamp.v1.Timestamp create_time = 2;
+    // Version number for oplog ordering per domain
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
-    uint32 version = 4;
+    uint32 version = 3;
     // Domain associated with the oplog entry (eg. used for sharding)
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
-    string domain = 5;
-    // the public id of the key used to protect the oplog entry
+    string domain = 4;
+    // Payload of the oplog entry
+    // @gotags: gorm:"-" wrapping:"pt,payload"
+    bytes payload = 5;
+    // AEAD encrypted payload of the oplog entry
+    // @gotags: gorm:"column:data;not_null" wrapping:"ct,payload"
+    bytes ct_payload = 6;
+    // Hash of the previous oplog entry in the chain for integrity verification
     // @gotags: gorm:"not_null"
-    string mac_key_id = 6 [(buf.validate.field).string = {prefix: "key_", min_len: 5}];
-    // Protobuf-encoded operations
+    bytes prev_hash = 7;
+    // Hash of the oplog entry for integrity verification
     // @gotags: gorm:"not_null"
-    bytes operations = 7;
-    // Mac of the oplog operations for integrity verification
-    // Mac must be computed over operations field
+    bytes hash = 8;
+    // ID of the hash algorithm used to compute the hash of the oplog entry
     // @gotags: gorm:"not_null"
-    bytes mac = 8;
-    // Mac algorithm used to compute the mac
+    string hash_algorithm = 9;
+    // ID of the AEAD algorithm used to encrypt the payload
     // @gotags: gorm:"not_null"
-    string mac_algorithm = 9;
-    // Metadata associated with the oplog entry
+    string aead_algorithm = 10;
+    // ID of the AEAD key used to encrypt the payload
+    // @gotags: gorm:"not_null"
+    string aead_key_id = 11;
+    // Metadata associated with the oplog entry (key-value pairs for additional information)
     // @gotags: gorm:"foreignKey:OplogEntryID;constraint:OnDelete:CASCADE"
-    repeated Metadata metadata = 10;
+    repeated Metadata metadata = 12;
 }
 
 // Metadata represents additional information associated with an OplogEntry.
@@ -45,24 +76,25 @@ message Metadata {
     // Unique identifier for the metadata entry
     // @gotags: gorm:"primary_key"
     uint32 id = 1;
-    // @gotags: gorm:"not_null;autoCreateTime"
-    google.protobuf.Timestamp create_time = 2;
-    // ID of the oplog entry this metadata is associated with
+    // @gotags: gorm:"not_null;default:current_timestamp"
+    caas.timestamp.v1.Timestamp create_time = 2;
+    // ID of the oplog entry to which belongs this metadata
     // @gotags: gorm:"not_null;uniqueIndex:metadata_oplog_entry_idx"
     uint32 oplog_entry_id = 3;
-    // Arbitrary key-value pairs for metadata
+    // Metadata's key
     // @gotags: gorm:"not_null"
     string key = 4;
+    // Metadata's value
     // @gotags: gorm:"not_null"
     string value = 5;
 }
 
 // Operation types corresponding to storage mutations (create, update, delete)
 enum OpType {
-  OP_TYPE_UNSPECIFIED           = 0;
-  OP_TYPE_CREATE                = 1;
-  OP_TYPE_UPDATE             = 2;
-  OP_TYPE_DELETE             = 3;
+    OP_TYPE_UNSPECIFIED           = 0;
+    OP_TYPE_CREATE                = 1;
+    OP_TYPE_UPDATE             = 2;
+    OP_TYPE_DELETE             = 3;
 }
 
 // Description a single DB mutation operation
