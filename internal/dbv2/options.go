@@ -8,13 +8,13 @@ import (
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 	"gorm.io/gorm"
 
-	pbs "github.com/agile-crypto/citius-server/gen/go/server/store"
 	"github.com/agile-crypto/citius-server/internal/core"
+	"github.com/agile-crypto/citius-server/internal/oplog"
 )
 
 // Option configures a [DB], a [SwapSafeDB], or a single operation.
 //
-// Construction options are resolved once by [New] / [NewSwapSafe] and frozen on
+// Construction options are resolved once by [Open] / [NewSwapSafe] and frozen on
 // the handle. Every other option is resolved per call, layered over the handle's
 // defaults.
 //
@@ -171,13 +171,14 @@ type options struct {
 	withTableName   string
 
 	// --- write shaping (§8.3) ------------------------------------------------
-	withFieldMasks         []string
-	withNullPaths          []string
-	withVersion            *uint32
-	withVersionColumn      string
-	withOnConflict         *OnConflict
-	withLockForUpdate      LockMode
-	withReturnRowsAffected *int64
+	withFieldMasks             []string
+	withNullPaths              []string
+	withVersion                *uint32
+	withVersionColumn          string
+	withOnConflict             *OnConflict
+	withLockForUpdate          LockMode
+	withReturnRowsAffected     *int64
+	withSkipDefaultTransaction bool
 
 	// --- write-safety hooks (§8.4) -------------------------------------------
 	withBeforeWrite     BeforeWriteFn
@@ -201,7 +202,7 @@ type options struct {
 
 	// --- oplog / audit (§8.7) ------------------------------------------------
 	withDomain        string
-	withOperation     *pbs.Operation
+	withOperation     *oplog.Operation
 	withOplog         bool
 	withOplogMetadata map[string]string
 
@@ -261,7 +262,7 @@ func getOptsFrom(base options, opt ...Option) options {
 // Enables read offloading in multi-replica deployments. Use [WithPrimary] on
 // individual reads that must not see a lagging replica.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithReadReplicas(replicas ...gorm.Dialector) Option {
 	return func(o *options) { o.withReadReplicas = replicas }
 }
@@ -272,7 +273,7 @@ func WithReadReplicas(replicas ...gorm.Dialector) Option {
 //
 // Should always be set explicitly in production.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithMaxOpenConns(n int) Option {
 	return func(o *options) { o.withMaxOpenConns = n }
 }
@@ -280,7 +281,7 @@ func WithMaxOpenConns(n int) Option {
 // WithMaxIdleConns caps the number of retained idle connections, trading
 // reconnect cost against idle resource use. Default [DefaultMaxIdleConns].
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithMaxIdleConns(n int) Option {
 	return func(o *options) { o.withMaxIdleConns = n }
 }
@@ -291,7 +292,7 @@ func WithMaxIdleConns(n int) Option {
 //
 // Should always be set in production.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithConnMaxLifetime(d time.Duration) Option {
 	return func(o *options) { o.withConnMaxLifetime = d }
 }
@@ -303,7 +304,7 @@ func WithConnMaxLifetime(d time.Duration) Option {
 // Use in production services; omit in tests. Trip thresholds are the breaker
 // implementation's concern, not this layer's.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithCircuitBreaker(cb CircuitBreaker) Option {
 	return func(o *options) { o.withCircuitBreaker = cb }
 }
@@ -313,7 +314,7 @@ func WithCircuitBreaker(cb CircuitBreaker) Option {
 //
 // Enables contention and gray-failure diagnosis.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithSlowQueryThreshold(d time.Duration) Option {
 	return func(o *options) { o.withSlowQueryThreshold = d }
 }
@@ -323,7 +324,7 @@ func WithSlowQueryThreshold(d time.Duration) Option {
 // For local development and targeted incident debugging. Never a production
 // default: it logs statement text for every query.
 //
-// Has effect only in [New] / [NewSwapSafe].
+// Has effect only in [Open] / [NewSwapSafe].
 func WithDebug() Option {
 	return func(o *options) { o.withDebug = true }
 }
@@ -332,7 +333,7 @@ func WithDebug() Option {
 // hold locks and limiting the blast radius of a gray failure. Zero (the default)
 // means no layer-imposed deadline.
 //
-// Set a default in [New] and override it per call on operations that legitimately
+// Set a default in [Open] and override it per call on operations that legitimately
 // run longer (a migration, a large report).
 func WithQueryTimeout(d time.Duration) Option {
 	return func(o *options) { o.withQueryTimeout = d }
@@ -351,7 +352,7 @@ func WithOplogWrapper(w wrapping.Wrapper) Option {
 
 // WithOplogKeyID names the wrapping key used for audit payloads.
 //
-// Set the deployment default in [New]; override per operation during a
+// Set the deployment default in [Open]; override per operation during a
 // key-rotation window. The key id is recorded on every entry, so entries written
 // under a retired key remain readable.
 func WithOplogKeyID(keyID string) Option {
@@ -492,6 +493,16 @@ func WithLockForUpdate(mode LockMode) Option {
 // distinction is invisible to the caller.
 func WithReturnRowsAffected(n *int64) Option {
 	return func(o *options) { o.withReturnRowsAffected = n }
+}
+
+// WithSkipDefaultTransaction disables the default transaction that GORM wraps
+// around every CREATE, UPDATE and DELETE. This avoids the overhead of savepoints
+// caused by the default transaction, but it also means that if a statement fails,
+// the database may be left in a partially updated state.
+//
+// Use with caution and only when you are sure that the operation is safe to perform without a transaction.
+func WithSkipDefaultTransaction() Option {
+	return func(o *options) { o.withSkipDefaultTransaction = true }
 }
 
 // ---------------------------------------------------------------------------
@@ -664,7 +675,7 @@ func WithDomain(domain string) Option {
 // may act on it.
 //
 // Mutually exclusive with [WithOplog]; passing both is CodeInvalidArgument.
-func WithOperation(op *pbs.Operation) Option {
+func WithOperation(op *oplog.Operation) Option {
 	return func(o *options) { o.withOperation = op }
 }
 

@@ -42,7 +42,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/core"
-	testhelper "github.com/agile-crypto/citius-server/internal/db/test"
+	testhelper "github.com/agile-crypto/citius-server/internal/dbv2/test"
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
@@ -51,7 +51,7 @@ import (
 // ---------------------------------------------------------------------------
 
 // User is a GORM model used exclusively by tests, wrapping the proto in
-// internal/db/test. Its primary key is a prefixed ULID (e.g. "usr_01HX…") set by
+// internal/dbv2/test. Its primary key is a prefixed ULID (e.g. "usr_01HX…") set by
 // the caller, and it carries a version column so optimistic-locking options can
 // be exercised.
 type User struct {
@@ -66,6 +66,23 @@ func (User) TableName() string { return "users" }
 func (u *User) VetForWrite(_ context.Context, _ core.WriteOp) error {
 	if u.Name == "" {
 		return &vetError{msg: "user: Name must not be empty"}
+	}
+	return nil
+}
+
+// Wraps the proto in internal/dbv2/test. Its primary key is a UINT.
+type UserMetadata struct {
+	*testhelper.UserMetadata
+}
+
+// TableName fixes the table name so it does not depend on the struct name.
+func (UserMetadata) TableName() string { return "user_metadata" }
+
+// VetForWrite implements core.VetForWriter, rejecting a UserMetadata with an empty Key.
+// It is what makes the model-side validation path testable.
+func (u *UserMetadata) VetForWrite(_ context.Context, _ core.WriteOp) error {
+	if u.Key == "" {
+		return &vetError{msg: "user metadata: Key must not be empty"}
 	}
 	return nil
 }
@@ -139,7 +156,7 @@ func openRawGORM(t *testing.T, label string) *gorm.DB {
 		t.Fatalf("openRawGORM(%q): open: %v", label, err)
 	}
 
-	if err := g.AutoMigrate(&User{}, &Role{}); err != nil {
+	if err := g.AutoMigrate(&User{}, &Role{}, &UserMetadata{}); err != nil {
 		t.Fatalf("openRawGORM(%q): AutoMigrate: %v", label, err)
 	}
 
@@ -156,7 +173,7 @@ func openRawGORM(t *testing.T, label string) *gorm.DB {
 // setupDB returns a *[DB] over a freshly migrated per-test SQLite database,
 // together with the raw handle for arrangement and raw assertions.
 //
-// It builds the handle with the unexported newDB rather than [New], so the suite
+// It builds the handle with the unexported newDB rather than [Open], so the suite
 // does not depend on New being implemented and so a New failure cannot be
 // mistaken for a failure of the method under test. Tests for New itself call it
 // directly.
@@ -164,7 +181,7 @@ func setupDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
 	t.Helper()
 
 	g := openRawGORM(t, "")
-	return newDB(g, getOpts(opt...)), g
+	return newDB(g, DBNameSQLite, getOpts(opt...)), g
 }
 
 // setupSwapSafeDB is [setupDB] wrapped in a *[SwapSafeDB].
@@ -179,15 +196,31 @@ func setupSwapSafeDB(t *testing.T, opt ...Option) (*SwapSafeDB, *gorm.DB) {
 // Row factories
 // ---------------------------------------------------------------------------
 
-// newUser returns an unsaved *[User] with a generated primary key, the given
-// name, a derived email and Version 1.
-func newUser(name string) *User {
+// newUser returns an unsaved *[User] with a generated primary key and the given
+// name. Email is derived from name, Version is set to 1, and active is set to true.
+// The role is looked up in defaultRoles, or in the provided roles slice if not found.
+func newUser(name string, role string, roles ...*Role) *User {
+	r, ok := defaultRoles[role]
+	if !ok {
+		for _, r0 := range roles {
+			if r0.Name == role {
+				r = r0
+				ok = true
+				break
+			}
+			if !ok {
+				panic("newUser: unknown role " + role)
+			}
+		}
+	}
 	return &User{
 		User: &testhelper.User{
 			PublicId: core.NewID("usr_"),
 			Name:     name,
 			Email:    name + "@example.com",
 			Version:  1,
+			RoleId:   r.PublicId,
+			Active:   true,
 		},
 	}
 }
@@ -226,14 +259,53 @@ func mustCreateRole(t *testing.T, g *gorm.DB, r *Role) *Role {
 
 // mustCreateUsers inserts one user per name through raw GORM and returns them in
 // order, for tests that need several rows to filter, order or page over.
-func mustCreateUsers(t *testing.T, g *gorm.DB, names ...string) []*User {
+func mustCreateUsers(t *testing.T, g *gorm.DB, namesToRole map[string]string, additionalRoles ...*Role) []*User {
 	t.Helper()
-
-	users := make([]*User, 0, len(names))
-	for _, n := range names {
-		users = append(users, mustCreateUser(t, g, newUser(n)))
+	users := make([]*User, 0, len(namesToRole))
+	for name, role := range namesToRole {
+		users = append(users, mustCreateUser(t, g, newUser(name, role, additionalRoles...)))
 	}
 	return users
+}
+
+var defaultRoles = map[string]*Role{
+	"admin": newRole("admin"),
+	"user":  newRole("user"),
+	"group": newRole("group"),
+}
+
+func mustCreateDefaultRoles(t *testing.T, g *gorm.DB) []*Role {
+	t.Helper()
+	roles := make([]*Role, 0, len(defaultRoles))
+	for _, role := range defaultRoles {
+		roles = append(roles, mustCreateRole(t, g, role))
+	}
+	return roles
+}
+
+// Create the following users with associated roles:
+//
+//	Name    | Role
+//	--------+-------
+//	Alice   | admin
+//	Bob     | user
+//	Charlie | user
+//	Dave    | group
+func mustCreateSampleUsersWithRoles(t *testing.T, g *gorm.DB) ([]*User, []*Role) {
+	t.Helper()
+	roles := mustCreateDefaultRoles(t, g)
+	rolesByName := map[string]*Role{}
+	for _, r := range roles {
+		rolesByName[r.Name] = r
+	}
+	userRoles := map[string]string{
+		"Alice":   "admin",
+		"Bob":     "user",
+		"Charlie": "user",
+		"Dave":    "group",
+	}
+	users := mustCreateUsers(t, g, userRoles, roles...)
+	return users, roles
 }
 
 // ---------------------------------------------------------------------------

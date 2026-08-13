@@ -44,7 +44,7 @@ var _ ReadWriter = (*SwapSafeDB)(nil)
 // handle bypasses the lock and can race a concurrent [SwapSafeDB.Swap].
 //
 // Available options:
-//   - None. Configuration belongs to the wrapped [DB], set in [New].
+//   - None. Configuration belongs to the wrapped [DB], set in [Open].
 func NewSwapSafe(db *DB) *SwapSafeDB {
 	return &SwapSafeDB{DB: db}
 }

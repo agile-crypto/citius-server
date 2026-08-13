@@ -47,7 +47,7 @@ internal/
 │   ├── db/
 │   ├── doc.go               package documentation and import policy
 │   ├── interfaces.go        Reader, Writer, ReadWriter, Ticketer, Oplog; TxHandler
-│   ├── db.go                DB struct, New(), lifecycle, Reader/Writer implementation
+│   ├── db.go                DB struct, Open(), lifecycle, Reader/Writer implementation
 │   ├── swap_safe_db.go      SwapSafeDB, Swap(), read-locked delegations
 │   ├── options.go           Option, options, all WithXxx constructors
 │   ├── errors.go            typed error vocabulary, driver translation, retry classification
@@ -664,13 +664,13 @@ system, and each is deferred deliberately (§10) rather than half-implemented.
 
 ## 8. Options
 
-`Option` is `func(*options)`. Construction options are resolved once by `New`/`NewSwapSafe` and
+`Option` is `func(*options)`. Construction options are resolved once by `Open`/`NewSwapSafe` and
 frozen on the handle; all others are resolved per call. Every interface method documents the
 options that apply to it; an option a method does not use is silently ignored, not an error.
 Only combinations of *mutually incompatible* options are rejected with `ErrInvalidArgument` — for
 example `WithOperation` together with `WithOplog`, or `WithOplog` together with either write hook.
 
-### 8.1 Construction (`New`, `NewSwapSafe`)
+### 8.1 Construction (`Open`, `NewSwapSafe`)
 
 | Option | What it enables | Where it is used |
 |---|---|---|
@@ -844,7 +844,7 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 
 | Phase | Content | Why first |
 |---|---|---|
-| **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `New`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
+| **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
 | **2 — Transaction integrity** | `IsTx`, join-vs-`WithSavepoint` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
 | **3a — Audit structure** | Leaf `internal/db/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |

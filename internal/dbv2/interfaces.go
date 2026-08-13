@@ -178,6 +178,7 @@ type Writer interface {
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
 	//   - [WithOnConflict]          — make the insert idempotent (ON CONFLICT).
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
+	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 	//   - [WithQueryTimeout]        — per-call statement deadline.
 	//   - [WithOperation]           — record the mutation instead of writing an entry.
 	//   - [WithOplog]               — write an audit entry in this transaction.
@@ -211,6 +212,7 @@ type Writer interface {
 	//   - [WithVetForWrite]         — caller-supplied validation.
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
+	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 	//   - [WithQueryTimeout]        — per-call statement deadline.
 	//   - [WithOperation]           — record the mutation instead of writing an entry.
 	//   - [WithOplog]               — write an audit entry in this transaction.
@@ -235,6 +237,7 @@ type Writer interface {
 	//   - [WithVetForWrite]         — caller-supplied validation.
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
+	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 	//   - [WithQueryTimeout]        — per-call statement deadline.
 	//   - [WithOperation]           — record the mutation instead of writing an entry.
 	//   - [WithOplog]               — write an audit entry in this transaction.

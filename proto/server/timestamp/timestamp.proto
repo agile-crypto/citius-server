@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package caas.timestamp.v1;
+option go_package = "github.com/agile-crypto/citius-server/internal/dbv2/timestamp;timestamp";
+
+import "google/protobuf/timestamp.proto";
+
+
+// IMPORTANT NOTE: Code copied from Hashicorp Boundary
+
+// Timestamp wraps google.protobuf.Timestamp and implement sql.Scanner and sql.Valuer, so 
+// that store types can use it for SQL storage. See:
+// https://golang.org/pkg/database/sql/#Scanner
+// https://golang.org/pkg/database/sql/driver/#Valuer
+message Timestamp {
+  google.protobuf.Timestamp timestamp = 1;
+}
