@@ -382,6 +382,34 @@ func (db *DB) checkLockingSupport(ctx context.Context, op errors.Op, opts option
 	}
 }
 
+// requirePointer rejects a destination that GORM cannot scan into. Catching it
+// here keeps the failure a CodeInvalidArgument from this layer rather than a
+// reflection panic from deeper down.
+func requirePointer(ctx context.Context, op errors.Op, dest any) error {
+	if dest == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "dest must not be nil")
+	}
+	v := reflect.ValueOf(dest)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"dest must be a non-nil pointer, got %T", dest)
+	}
+	return nil
+}
+
+// requireSlicePointer is [requirePointer] for the multi-row reads, which need a
+// pointer to a slice to append into.
+func requireSlicePointer(ctx context.Context, op errors.Op, dest any) error {
+	if err := requirePointer(ctx, op, dest); err != nil {
+		return err
+	}
+	if reflect.TypeOf(dest).Elem().Kind() != reflect.Slice {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"dest must be a pointer to a slice, got %T", dest)
+	}
+	return nil
+}
+
 // requireStatement rejects an empty raw statement, which GORM would otherwise
 // send to the driver as-is.
 func requireStatement(ctx context.Context, op errors.Op, sql string) error {
@@ -417,6 +445,10 @@ func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option
 		return errors.New(ctx, op, errors.CodeInvalidArgument, "id must not be empty")
 	}
 
+	if err := requirePointer(ctx, op, dest); err != nil {
+		return err
+	}
+
 	opts := getOptsFrom(db.opts, opt...)
 
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
@@ -445,6 +477,10 @@ func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
 func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
 	const op = "dbv2.(DB).LookupWhere"
+
+	if err := requirePointer(ctx, op, dest); err != nil {
+		return err
+	}
 
 	opts := getOptsFrom(db.opts, opt...)
 
@@ -488,6 +524,9 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 func (db *DB) FindWhere(ctx context.Context, dest any, where string, args []any, opt ...Option) error {
 	const op = "dbv2.(DB).FindWhere"
 
+	if err := requireSlicePointer(ctx, op, dest); err != nil {
+		return err
+	}
 	opts := getOptsFrom(db.opts, opt...)
 
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
@@ -519,6 +558,9 @@ func (db *DB) FindWhere(ctx context.Context, dest any, where string, args []any,
 func (db *DB) Query(ctx context.Context, dest any, sql string, args []any, opt ...Option) error {
 	const op = "dbv2.(DB).Query"
 
+	if err := requirePointer(ctx, op, dest); err != nil {
+		return err
+	}
 	if err := requireStatement(ctx, op, sql); err != nil {
 		return err
 	}
@@ -695,7 +737,7 @@ func (db *DB) writeSession(ctx context.Context, opts options) *gorm.DB {
 // schemaOf parses the GORM schema of value, which is how the layer resolves
 // column names and reads field values without the caller having to declare them.
 func (db *DB) schemaOf(value any) (*schema.Schema, error) {
-	stmt := db.underlying.Statement
+	stmt := &gorm.Statement{DB: db.underlying}
 	if err := stmt.Parse(value); err != nil {
 		return nil, err
 	}

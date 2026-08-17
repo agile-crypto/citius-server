@@ -1,0 +1,178 @@
+# `internal/dbv2` — Test Case Implementation Notes
+
+Companion to [`testcases.md`](./testcases.md). It records every place where the
+implemented suite departs from the planned one, so the two documents can be read
+side by side: the first column is always the test case number from
+`testcases.md`.
+
+Scope of this pass: every **P0** and **P1** case. Cases marked P2, P3, P5 or P6
+in `testcases.md` are untouched and carry no `[IMPLEMENTED]` mark.
+
+Everything below is a deviation, an omission, or a note about how a case had to
+be realized. Cases that were implemented exactly as written are not listed.
+
+---
+
+## 1. Summary
+
+| | Count |
+|---|---|
+| P0/P1 cases marked `[IMPLEMENTED]` | 208 |
+| P0/P1 cases **not** implemented (see §3) | 2 |
+| Test files added | 9 |
+| Suite status | `go test ./internal/dbv2/ -race` passes |
+
+**Files.** As per the conventions of `testcases.md`, with one addition and one
+relocation, both explained in §2:
+
+| File | Sections |
+|---|---|
+| `interfaces_test.go` | 1 |
+| `errors_codes_test.go` | 2 — *relocated*, see §2.1 |
+| `options_test.go` | 3, 4 |
+| `errors_test.go` | 5, 6 |
+| `tx_test.go` | 7 |
+| `circuit_breaker_test.go` | 8.1, 8.2 |
+| `logger_test.go` | 9 |
+| `db_test.go` | 10, 11, 12, 13 |
+| `generics_test.go` | 16 |
+| `mock_test.go` | *added* — shared mock, see §2.2 |
+
+---
+
+## 2. Structural deviations
+
+### 2.1 §2 lives in `dbv2`, not `internal/errors`
+
+| # | Deviation |
+|---|---|
+| 2.1 – 2.13 | `testcases.md` places these in `internal/errors/codes_test.go`. They are implemented in `internal/dbv2/errors_codes_test.go` instead, because the task requires every test to be implemented in the `dbv2` package. Nothing is lost: every element under test (the `Code` constants, the `Is*` predicates, `GRPCCode`) is exported, and `dbv2` is the package that depends on those meanings being distinct. If the suite is ever split by package, this file moves wholesale. |
+
+### 2.2 A shared `ReadWriter` mock in `mock_test.go`
+
+| # | Deviation |
+|---|---|
+| 1.5, 16.3, 16.9, 16.11, 16.13, 16.15, 16.16, 16.18 | These need a `ReadWriter` that records the options a call received. The mock lives in its own file, `mock_test.go`, rather than in the file of any one section, because eight cases across two sections share it. It is hand-written rather than `gomock`-generated: the cases assert on the **resolved** option set, and options arrive as a `[]Option` of opaque funcs that only `getOpts` can make assertable — a matcher cannot express that. `testcases.md` allows either ("a hand-written (or gomock) `ReadWriter` stub"). |
+
+### 2.3 New fixtures in `db_test.go`
+
+Three fixtures were introduced that `testhelper_test.go` does not provide.
+
+| # | Fixture | Why |
+|---|---|---|
+| 12.2.5, 12.2.6, 12.2.10, 12.3.5 | `versionedItem` — a model with a `row_version` column and a nullable `name` column | 12.2.10 explicitly asks for "a custom model with a different version column". The same model also serves the `WithNullPaths` cases: after `create_time`/`update_time` were made nullable, `User` has no other nullable scalar column, so "this column became NULL" is not expressible on it. |
+| 11.1.7, 12.1.4 | `ShadowUser` — a flat struct mirroring `User`'s columns in `users_shadow` | The alternate table `WithTableName` targets. It is a separate struct rather than `User` under a table override because `User` carries relation fields (`Role`, `Metadata`) and GORM's migrator panics in `ReorderModels` when a table override is applied to it. |
+| 12.5.* | `insertUserSQL` — a raw INSERT statement constant | Shared by the `Exec` cases so each test body reads as a single act. |
+
+### 2.4 One test function per case, with these exceptions
+
+| # | Deviation |
+|---|---|
+| 12.2.10 | `TestUpdate_WithVersionColumn_Custom` contains two subtests, `matching` and `stale`. The case asks only that "the guard applies to the named column"; a guard is only shown to be *applied* if it both admits the right version and rejects the wrong one, so both directions are asserted in the one function. |
+| 12.3.5 | `TestDelete_WithVersionColumn_Custom`, same reasoning: a stale guard then a matching one, in one function. |
+| 12.2.11, 12.3.6 | The case text ("1 on success, 0 on a stale guard") is two assertions, implemented as two acts inside one function, as the case names imply. |
+| 12.2.12 | `TestUpdate_WithWhereClause_Guard` additionally asserts that the *same* predicate, satisfied, does apply the write. Without that half, a guard that silently rejected everything would pass. |
+| 8.2 | `TestStubBreaker_ClosedPassesThrough` also exercises the stub's open path. The whole of §8.3–8.8 (phase 5) rests on "an open breaker never calls `fn`", and the helper's sanity check is where that belongs. |
+| 9.9 | `TestGORMLogger_InfoWarnError_Emit` adds a fourth assertion, on the printf-style form (`Warn(ctx, "replicas: %d", 3)`), covering `formatGORMMessage`. |
+| 5.7 | `TestWrapError_NeverProducesStaleVersion` is table-driven over 19 inputs (GORM sentinels, stdlib sentinels, SQLite messages, fabricated `*pgconn.PgError`s) rather than the unspecified number the case implies. |
+
+---
+
+## 3. P0/P1 cases **not** implemented
+
+| # | Test | Why not, and what is needed |
+|---|---|---|
+| 12.1.12 | `TestCreate_WithOnConflict_DoNothing` **[PG]** | Marked `[PG]` in `testcases.md`, which states such tests "must not be written against SQLite, where they would either not compile a valid statement or silently pass for the wrong reason". They belong to a PostgreSQL integration suite, which does not exist yet. The option's *rejection* path is covered on SQLite by 4.9.4. |
+| 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` **[PG]** | Same. |
+
+Note that 5.11 (`TestClassifyDriverError_PostgresSQLSTATE`), though also marked
+`[PG]`, **is** implemented: its own case text says it "uses fabricated
+`*pgconn.PgError` values, so it needs the driver but not a live server".
+
+---
+
+## 4. Limitations recorded during implementation
+
+### 4.1 §12.1 — `Create` is single-value only
+
+`testcases.md` §12.1 opens with: *"All testcases for `Create` must run with a
+single value and an array of values."*
+
+`Create` currently supports **single-row creation only**. Passing a slice panics
+in `setCreateAndUpdateTime`, which calls `field.Set` on a value that is not a
+struct. Every 12.1 test is therefore implemented with a single value, on the
+project owner's decision to record this as a limitation rather than change
+`Create` in this pass.
+
+| # | Implemented as |
+|---|---|
+| 12.1.1, 12.1.2, 12.1.3, 12.1.4, 12.1.5, 12.1.7, 12.1.11, 12.1.15 | Single value only. The array half of each case is outstanding. |
+
+When array support lands, the shape to restore is a `single value` / `array of
+values` subtest pair per case; the assertions are otherwise identical. Note that
+a Go **array** (as opposed to a slice) cannot be supported without the caller
+passing a pointer: `reflect.ValueOf` copies an array, so its elements are not
+addressable and GORM's field setters cannot write them.
+
+Related and already covered: 12.2.15 pins that `Update` **rejects** a slice with
+`CodeInvalidArgument`, so the two methods are not silently inconsistent.
+
+### 4.2 12.1.5 — assertion relaxed from a code to an error
+
+The case originally required `CodeInvalidArgument`. During implementation it was
+found that a `VetForWrite` failure surfaces with whatever code the validator
+chose (`CodeInternal` for a plain error), because the layer does not reassign a
+validator's meaning. The specification statement in §5 requiring
+`ErrInvalidArgument` was removed by the project owner, and `testcases.md` 12.1.5
+now reads "rejected with an error". The test asserts the error and that the
+validator's own message reaches the caller, plus that no row is inserted.
+
+### 4.3 12.2.14 — concurrency shape
+
+The case says "two goroutines read the same version and update concurrently".
+Implemented with a closed channel as the start signal (the §15 broadcast
+pattern), and each goroutine given a `proto.Clone` of the model. The deep clone
+is load-bearing: sharing the embedded `*testhelper.User` between goroutines makes
+GORM's field setters race on the same fields, which `-race` reports as a defect
+of the test rather than of the layer under test.
+
+### 4.4 11.3.2 / 16.6 — "empty slice" is asserted differently at the two levels
+
+11.3.2 asserts `Reader.FindWhere` leaves the destination empty; 16.6 asserts the
+generic `FindWhere[T]` returns a **non-nil** empty slice. The stronger non-nil
+guarantee is the generic helper's, not the interface method's, which is why only
+16.6 asserts it.
+
+### 4.5 Cases whose assertion needed raw SQL rather than a Go value
+
+| # | Note |
+|---|---|
+| 12.2.5, 12.2.6 | "The named column becomes NULL" cannot be observed from a scanned Go value, where `NULL` and `""` are the same zero value. The helper `itemNameIsNull` asks the database directly (`SELECT name IS NULL …`). |
+
+---
+
+## 5. Defects found by this suite
+
+Recorded because they are the suite's return on investment, and because several
+tests exist in their present shape only as a result. All were fixed by the
+project owner during implementation, except where noted.
+
+| Found by | Defect |
+|---|---|
+| 11.1.4, 11.3.4 | `LookupByID` / `FindWhere` did not validate `dest` and **panicked** inside GORM's scanner on a non-pointer / non-slice destination, instead of returning `CodeInvalidArgument`. |
+| 4.1.2 | `WithReadReplicas()` with no arguments stored a nil slice rather than an empty non-nil one. |
+| 13.3 | `schemaOf` parsed into the **shared** `db.underlying.Statement`, so a second write of a *different* model through the same handle was aimed at the first model's table (`table roles has no column named email`). This affects any repository writing two model types — the `Key` + `KeyVersion` case the specification is built around. |
+| 13.7 | A panic in a `DoTx` handler left the transaction open: no `recover`, so no rollback. The next write blocked for the full SQLite busy timeout and failed `database is locked`. |
+| 12.1.2 | *Test-infrastructure defect.* `openRawGORM` opened its handle with a bare `gorm.Config{}` while `New` sets `TranslateError: true`, so every `setupDB`-based test ran against a differently-configured GORM than production and unique violations never reached `gorm.ErrDuplicatedKey`. `setupDB` now goes through `Open`. |
+| 12.1.15 | *Model defect.* `create_time` / `update_time` were `NOT NULL` with no default and no test factory set them, so no row could be arranged through raw GORM at all. The columns were made nullable. |
+
+---
+
+## 6. Suite-wide conditions
+
+Both conditions from the phase-0 acceptance section of `testcases.md` hold:
+
+- The whole package runs clean under `-race`.
+- No test reaches into `*gorm.DB` except through the documented raw-GORM helpers
+  or `Escape`. The raw handle returned by `setupDB` is used for arrangement and
+  assertion only; every act under test goes through `Reader` / `Writer`.

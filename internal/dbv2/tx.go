@@ -121,6 +121,13 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 	if tx.Error != nil {
 		return wrapErrorIfNotNil(ctx, op, tx.Error)
 	}
+	// enforce rollback if the transaction panics
+	defer func() {
+		if r := recover(); r != nil {
+			_ = tx.Rollback().Error
+			panic(r)
+		}
+	}()
 	rollbackFromErr := func(srcErr error) error {
 		err := errors.Wrap(ctx, op, srcErr)
 		if rbErr := tx.Rollback().Error; rbErr != nil {

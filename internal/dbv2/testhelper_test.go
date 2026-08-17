@@ -38,7 +38,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/core"
@@ -138,50 +137,59 @@ func testDBPath(t *testing.T, label string) string {
 	return filepath.Join(testdbDir, safeName+".db")
 }
 
-// openRawGORM opens a raw *gorm.DB against a per-test SQLite file and
-// auto-migrates [User] and [Role]. The file is deleted when the test ends.
+// openTestDB opens a *[DB] against a per-test SQLite file through [Open],
+// auto-migrates [User], [Role] and [UserMetadata], and registers the cleanup that
+// closes the connection and deletes the file.
+//
+// It goes through [Open] rather than wrapping a hand-built *gorm.DB so that the
+// suite exercises the same GORM configuration production does — error
+// translation and the UTC clock among it. A handle configured differently from
+// the real one turns a translation bug into a passing test.
 //
 // label distinguishes multiple databases within one test; pass "" for the
 // primary one.
+//
+// The returned *gorm.DB is the same underlying handle, exposed for arrangement
+// and raw assertions.
+func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
+	t.Helper()
+
+	dbPath := testDBPath(t, label)
+
+	db, err := Open(context.Background(), DBNameSQLite, dbPath, opt...)
+	if err != nil {
+		t.Fatalf("openTestDB(%q): open: %v", label, err)
+	}
+
+	if err := db.underlying.AutoMigrate(&User{}, &Role{}, &UserMetadata{}); err != nil {
+		t.Fatalf("openTestDB(%q): AutoMigrate: %v", label, err)
+	}
+
+	t.Cleanup(func() {
+		_ = db.Close()
+		_ = os.Remove(dbPath)
+	})
+
+	return db, db.underlying
+}
+
+// openRawGORM returns only the raw handle of [openTestDB].
 //
 // This is the arrangement and raw-assertion handle, and the second connection
 // that [SwapSafeDB.Swap] tests swap in.
 func openRawGORM(t *testing.T, label string) *gorm.DB {
 	t.Helper()
 
-	dbPath := testDBPath(t, label)
-
-	g, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("openRawGORM(%q): open: %v", label, err)
-	}
-
-	if err := g.AutoMigrate(&User{}, &Role{}, &UserMetadata{}); err != nil {
-		t.Fatalf("openRawGORM(%q): AutoMigrate: %v", label, err)
-	}
-
-	t.Cleanup(func() {
-		if sqlDB, err := g.DB(); err == nil {
-			_ = sqlDB.Close()
-		}
-		_ = os.Remove(dbPath)
-	})
-
+	_, g := openTestDB(t, label)
 	return g
 }
 
 // setupDB returns a *[DB] over a freshly migrated per-test SQLite database,
 // together with the raw handle for arrangement and raw assertions.
-//
-// It builds the handle with the unexported newDB rather than [Open], so the suite
-// does not depend on New being implemented and so a New failure cannot be
-// mistaken for a failure of the method under test. Tests for New itself call it
-// directly.
 func setupDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
 	t.Helper()
 
-	g := openRawGORM(t, "")
-	return newDB(g, DBNameSQLite, getOpts(opt...)), g
+	return openTestDB(t, "", opt...)
 }
 
 // setupSwapSafeDB is [setupDB] wrapped in a *[SwapSafeDB].

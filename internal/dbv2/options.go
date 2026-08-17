@@ -268,7 +268,13 @@ func getOptsFrom(base options, opt ...Option) options {
 //
 // Has effect only in [Open] / [NewSwapSafe].
 func WithReadReplicas(replicas ...gorm.Dialector) Option {
-	return func(o *options) { o.withReadReplicas = replicas }
+	return func(o *options) {
+		if replicas == nil {
+			o.withReadReplicas = []gorm.Dialector{}
+		} else {
+			o.withReadReplicas = replicas
+		}
+	}
 }
 
 // WithMaxOpenConns caps the total number of open pooled connections, bounding

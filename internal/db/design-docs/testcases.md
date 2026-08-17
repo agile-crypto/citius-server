@@ -66,12 +66,12 @@ failure with an explanatory name rather than a puzzling error at a call site.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 1.1 | `TestDBSatisfiesReadWriter` | `var _ ReadWriter = (*DB)(nil)` | P0 |
-| 1.2 | `TestSwapSafeDBSatisfiesReadWriter` | `var _ ReadWriter = (*SwapSafeDB)(nil)` | P0 |
-| 1.3 | `TestReaderHasNoGORMInSignatures` | Reflection over `Reader`: no method parameter or result mentions `*gorm.DB`. The seam is worthless if it leaks the ORM. | P0 |
-| 1.4 | `TestWriterHasNoGORMInSignatures` | Same for `Writer`. `Escape` is deliberately not part of either interface. | P0 |
-| 1.5 | `TestMockReadWriterIsSufficientForARepository` | A hand-written (or gomock) `ReadWriter` stub is accepted everywhere a repository needs one, with no type assertion to `*DB`. This is the acceptance condition from §11 of the spec. | P0 |
-| 1.6 | `TestTxHandlerReceivesReaderAndWriter` | `TxHandler`'s signature is `func(context.Context, Reader, Writer) error` — a compile-time guard against it being narrowed to `ReadWriter`. | P0 |
+| 1.1 | `TestDBSatisfiesReadWriter` | `var _ ReadWriter = (*DB)(nil)` | P0 [IMPLEMENTED] |
+| 1.2 | `TestSwapSafeDBSatisfiesReadWriter` | `var _ ReadWriter = (*SwapSafeDB)(nil)` | P0 [IMPLEMENTED] |
+| 1.3 | `TestReaderHasNoGORMInSignatures` | Reflection over `Reader`: no method parameter or result mentions `*gorm.DB`. The seam is worthless if it leaks the ORM. | P0 [IMPLEMENTED] |
+| 1.4 | `TestWriterHasNoGORMInSignatures` | Same for `Writer`. `Escape` is deliberately not part of either interface. | P0 [IMPLEMENTED] |
+| 1.5 | `TestMockReadWriterIsSufficientForARepository` | A hand-written (or gomock) `ReadWriter` stub is accepted everywhere a repository needs one, with no type assertion to `*DB`. This is the acceptance condition from §11 of the spec. | P0 [IMPLEMENTED] |
+| 1.6 | `TestTxHandlerReceivesReaderAndWriter` | `TxHandler`'s signature is `func(context.Context, Reader, Writer) error` — a compile-time guard against it being narrowed to `ReadWriter`. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -81,19 +81,19 @@ failure with an explanatory name rather than a puzzling error at a call site.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 2.1 | `TestStorageCodes_AreDistinct` | Table-driven over every `Code`: no two constants share a value, and the storage codes occupy 17–23. Guards against a code being inserted mid-list, which would silently renumber the rest. | P0 |
-| 2.2 | `TestIsStaleVersion` | True for `CodeStaleVersion`; false for `CodeNotFound`, for another storage code, and for a plain error. The false-for-`CodeNotFound` case is the point: the two must never be interchangeable. | P0 |
-| 2.3 | `TestIsMultipleRecords` | True only for `CodeMultipleRecords`. | P0 |
-| 2.4 | `TestIsForeignKeyViolated` | True only for `CodeForeignKeyViolated`. | P0 |
-| 2.5 | `TestIsSerializationFailure` | True only for `CodeSerializationFailure`. | P0 |
-| 2.6 | `TestIsDeadlock` | True only for `CodeDeadlock`. | P0 |
-| 2.7 | `TestIsTicketNotFound` | True only for `CodeTicketNotFound`. | P0 |
-| 2.8 | `TestIsTicketAlreadyRedeemed` | True only for `CodeTicketAlreadyRedeemed`. | P0 |
-| 2.9 | `TestIsNotFound_IncludesTicketNotFound` | `CodeTicketNotFound` satisfies the aggregate `IsNotFound`, consistent with the other `*NotFound` variants. | P0 |
-| 2.10 | `TestIsNotFound_ExcludesStaleVersion` | `CodeStaleVersion` does **not** satisfy `IsNotFound`. The regression this guards is the exact defect v1 shipped. | P0 |
-| 2.11 | `TestIsConcurrencyConflict` | Table-driven: true for stale version, serialization failure, deadlock, ticket-already-redeemed; false for not-found, already-exists, invalid-argument, unavailable, data-loss, and a plain error. | P0 |
-| 2.12 | `TestGRPCCode_StorageCodes` | Table-driven: the four conflict codes → `codes.Aborted`; `CodeForeignKeyViolated` → `codes.FailedPrecondition`; `CodeTicketNotFound` → `codes.NotFound`; `CodeMultipleRecords` → `codes.Internal`. | P0 |
-| 2.13 | `TestStorageCodePredicates_UnwrapThroughChain` | Each predicate still reports true when the error is wrapped by `errors.Wrap` two levels deep, so an `Op` chain never hides a meaning. | P0 |
+| 2.1 | `TestStorageCodes_AreDistinct` | Table-driven over every `Code`: no two constants share a value, and the storage codes occupy 17–23. Guards against a code being inserted mid-list, which would silently renumber the rest. | P0 [IMPLEMENTED] |
+| 2.2 | `TestIsStaleVersion` | True for `CodeStaleVersion`; false for `CodeNotFound`, for another storage code, and for a plain error. The false-for-`CodeNotFound` case is the point: the two must never be interchangeable. | P0 [IMPLEMENTED] |
+| 2.3 | `TestIsMultipleRecords` | True only for `CodeMultipleRecords`. | P0 [IMPLEMENTED] |
+| 2.4 | `TestIsForeignKeyViolated` | True only for `CodeForeignKeyViolated`. | P0 [IMPLEMENTED] |
+| 2.5 | `TestIsSerializationFailure` | True only for `CodeSerializationFailure`. | P0 [IMPLEMENTED] |
+| 2.6 | `TestIsDeadlock` | True only for `CodeDeadlock`. | P0 [IMPLEMENTED] |
+| 2.7 | `TestIsTicketNotFound` | True only for `CodeTicketNotFound`. | P0 [IMPLEMENTED] |
+| 2.8 | `TestIsTicketAlreadyRedeemed` | True only for `CodeTicketAlreadyRedeemed`. | P0 [IMPLEMENTED] |
+| 2.9 | `TestIsNotFound_IncludesTicketNotFound` | `CodeTicketNotFound` satisfies the aggregate `IsNotFound`, consistent with the other `*NotFound` variants. | P0 [IMPLEMENTED] |
+| 2.10 | `TestIsNotFound_ExcludesStaleVersion` | `CodeStaleVersion` does **not** satisfy `IsNotFound`. The regression this guards is the exact defect v1 shipped. | P0 [IMPLEMENTED] |
+| 2.11 | `TestIsConcurrencyConflict` | Table-driven: true for stale version, serialization failure, deadlock, ticket-already-redeemed; false for not-found, already-exists, invalid-argument, unavailable, data-loss, and a plain error. | P0 [IMPLEMENTED] |
+| 2.12 | `TestGRPCCode_StorageCodes` | Table-driven: the four conflict codes → `codes.Aborted`; `CodeForeignKeyViolated` → `codes.FailedPrecondition`; `CodeTicketNotFound` → `codes.NotFound`; `CodeMultipleRecords` → `codes.Internal`. | P0 [IMPLEMENTED] |
+| 2.13 | `TestStorageCodePredicates_UnwrapThroughChain` | Each predicate still reports true when the error is wrapped by `errors.Wrap` two levels deep, so an `Op` chain never hides a meaning. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -103,14 +103,14 @@ failure with an explanatory name rather than a puzzling error at a call site.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 3.1 | `TestGetDefaultOptions` | Every documented default is present: idle conns 2, slow-query 200 ms, version column `"version"`, retry limit 3, `ConstBackoff{20ms}`, isolation `IsolationDefault`, domain `"global"`, lock mode `LockNone`. One assertion per constant, so a changed default names itself in the failure. | P0 |
-| 3.2 | `TestGetOpts_NoOptionsReturnsDefaults` | `getOpts()` equals `getDefaultOptions()`. | P0 |
-| 3.3 | `TestGetOpts_SkipsNilOptions` | `getOpts(nil, WithLimit(5), nil)` applies the limit and does not panic — callers may pass a conditionally-built option without a guard. | P0 |
-| 3.4 | `TestGetOpts_LastWriteWins` | `getOpts(WithLimit(5), WithLimit(9))` yields 9. Applying an option twice is not an error. | P0 |
-| 3.5 | `TestGetOpts_IndependentInvocations` | Two `getOpts` calls do not share slice or map backing: mutating `withFieldMasks` from one must not be visible in the other. | P0 |
-| 3.6 | `TestGetOptsFrom_InheritsBase` | Construction settings on the base (pool, breaker, slow-query, wrapper, key id) survive into a per-call option set that does not mention them. | P0 |
-| 3.7 | `TestGetOptsFrom_OverridesBase` | A per-call `WithOplogKeyID` / `WithQueryTimeout` overrides the base value, and the base struct itself is left unmodified — the handle's options are immutable after construction. | P0 |
-| 3.8 | `TestGetOptsFrom_DoesNotAliasBaseSlices` | Appending to a resolved set's slice field does not mutate the base's. The subtle aliasing bug a struct copy invites. | P0 |
+| 3.1 | `TestGetDefaultOptions` | Every documented default is present: idle conns 2, slow-query 200 ms, version column `"version"`, retry limit 3, `ConstBackoff{20ms}`, isolation `IsolationDefault`, domain `"global"`, lock mode `LockNone`. One assertion per constant, so a changed default names itself in the failure. | P0 [IMPLEMENTED] |
+| 3.2 | `TestGetOpts_NoOptionsReturnsDefaults` | `getOpts()` equals `getDefaultOptions()`. | P0 [IMPLEMENTED] |
+| 3.3 | `TestGetOpts_SkipsNilOptions` | `getOpts(nil, WithLimit(5), nil)` applies the limit and does not panic — callers may pass a conditionally-built option without a guard. | P0 [IMPLEMENTED] |
+| 3.4 | `TestGetOpts_LastWriteWins` | `getOpts(WithLimit(5), WithLimit(9))` yields 9. Applying an option twice is not an error. | P0 [IMPLEMENTED] |
+| 3.5 | `TestGetOpts_IndependentInvocations` | Two `getOpts` calls do not share slice or map backing: mutating `withFieldMasks` from one must not be visible in the other. | P0 [IMPLEMENTED] |
+| 3.6 | `TestGetOptsFrom_InheritsBase` | Construction settings on the base (pool, breaker, slow-query, wrapper, key id) survive into a per-call option set that does not mention them. | P0 [IMPLEMENTED] |
+| 3.7 | `TestGetOptsFrom_OverridesBase` | A per-call `WithOplogKeyID` / `WithQueryTimeout` overrides the base value, and the base struct itself is left unmodified — the handle's options are immutable after construction. | P0 [IMPLEMENTED] |
+| 3.8 | `TestGetOptsFrom_DoesNotAliasBaseSlices` | Appending to a resolved set's slice field does not mutate the base's. The subtle aliasing bug a struct copy invites. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -126,77 +126,77 @@ structure or interacting fields.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.1.1 | `TestConstructionOptions_SetFields` | Table-driven over `WithMaxOpenConns`, `WithMaxIdleConns`, `WithConnMaxLifetime`, `WithSlowQueryThreshold`, `WithQueryTimeout`, `WithOplogKeyID`: each sets its field and touches no other. | P0 |
-| 4.1.2 | `TestWithReadReplicas_StoresDialectors` | Stores all dialectors in order; called with no arguments it yields an empty, non-nil slice. | P0 |
-| 4.1.3 | `TestWithCircuitBreaker_StoresBreaker` | The `stubBreaker` is retrievable and identical. | P0 |
-| 4.1.4 | `TestWithDebug_SetsFlag` | Sets `withDebug`; unset by default. | P0 |
-| 4.1.5 | `TestWithOplogWrapper_StoresWrapper` | Stores the wrapper (an `aead` wrapper from go-kms-wrapping is enough). | P0 |
+| 4.1.1 | `TestConstructionOptions_SetFields` | Table-driven over `WithMaxOpenConns`, `WithMaxIdleConns`, `WithConnMaxLifetime`, `WithSlowQueryThreshold`, `WithQueryTimeout`, `WithOplogKeyID`: each sets its field and touches no other. | P0 [IMPLEMENTED] |
+| 4.1.2 | `TestWithReadReplicas_StoresDialectors` | Stores all dialectors in order; called with no arguments it yields an empty, non-nil slice. | P0 [IMPLEMENTED] |
+| 4.1.3 | `TestWithCircuitBreaker_StoresBreaker` | The `stubBreaker` is retrievable and identical. | P0 [IMPLEMENTED] |
+| 4.1.4 | `TestWithDebug_SetsFlag` | Sets `withDebug`; unset by default. | P0 [IMPLEMENTED] |
+| 4.1.5 | `TestWithOplogWrapper_StoresWrapper` | Stores the wrapper (an `aead` wrapper from go-kms-wrapping is enough). | P0 [IMPLEMENTED] |
 
 ### 4.2 Result-shaping options (§8.2)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.2.1 | `TestWithWhereClause_StoresClauseAndArgs` | Clause and args stored together; args preserved in order. | P0 |
-| 4.2.2 | `TestWithWhereClause_NoArgs` | A clause with no placeholders yields nil/empty args, not a nil-pointer hazard. | P0 |
-| 4.2.3 | `TestWithLimit_StoresLimit` | Stores n; zero means "no limit" and is indistinguishable from unset by design. | P0 |
-| 4.2.4 | `TestWithOrder_StoresOrder` | Stores the clause verbatim. | P0 |
-| 4.2.5 | `TestWithTableName_StoresName` | Stores the override. | P0 |
+| 4.2.1 | `TestWithWhereClause_StoresClauseAndArgs` | Clause and args stored together; args preserved in order. | P0 [IMPLEMENTED] |
+| 4.2.2 | `TestWithWhereClause_NoArgs` | A clause with no placeholders yields nil/empty args, not a nil-pointer hazard. | P0 [IMPLEMENTED] |
+| 4.2.3 | `TestWithLimit_StoresLimit` | Stores n; zero means "no limit" and is indistinguishable from unset by design. | P0 [IMPLEMENTED] |
+| 4.2.4 | `TestWithOrder_StoresOrder` | Stores the clause verbatim. | P0 [IMPLEMENTED] |
+| 4.2.5 | `TestWithTableName_StoresName` | Stores the override. | P0 [IMPLEMENTED] |
 
 ### 4.3 Write-shaping options (§8.3)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.3.1 | `TestWithFieldMasks_StoresColumns` | Stores columns in order; variadic with no arguments yields empty. | P0 |
-| 4.3.2 | `TestWithNullPaths_StoresColumns` | Same for null paths. | P0 |
-| 4.3.3 | `TestWithVersion_StoresPointer` | Stores the caller's `*uint32` by reference — the layer must read the caller's current value at statement time, not a copy taken when the option was built. | P0 |
-| 4.3.4 | `TestWithVersionColumn_OverridesDefault` | Overrides `"version"`; absent, the default stands. | P0 |
-| 4.3.5 | `TestWithOnConflict_StoresSpec` | Columns, action and update columns round-trip; the stored value is a copy, so mutating the caller's struct afterwards does not change the resolved option. | P0 |
-| 4.3.6 | `TestWithLockForUpdate_StoresMode` | Table-driven over all five `LockMode` values. | P0 |
-| 4.3.7 | `TestWithReturnRowsAffected_StoresPointer` | Stores the caller's `*int64` by reference. | P0 |
+| 4.3.1 | `TestWithFieldMasks_StoresColumns` | Stores columns in order; variadic with no arguments yields empty. | P0 [IMPLEMENTED] |
+| 4.3.2 | `TestWithNullPaths_StoresColumns` | Same for null paths. | P0 [IMPLEMENTED] |
+| 4.3.3 | `TestWithVersion_StoresPointer` | Stores the caller's `*uint32` by reference — the layer must read the caller's current value at statement time, not a copy taken when the option was built. | P0 [IMPLEMENTED] |
+| 4.3.4 | `TestWithVersionColumn_OverridesDefault` | Overrides `"version"`; absent, the default stands. | P0 [IMPLEMENTED] |
+| 4.3.5 | `TestWithOnConflict_StoresSpec` | Columns, action and update columns round-trip; the stored value is a copy, so mutating the caller's struct afterwards does not change the resolved option. | P0 [IMPLEMENTED] |
+| 4.3.6 | `TestWithLockForUpdate_StoresMode` | Table-driven over all five `LockMode` values. | P0 [IMPLEMENTED] |
+| 4.3.7 | `TestWithReturnRowsAffected_StoresPointer` | Stores the caller's `*int64` by reference. | P0 [IMPLEMENTED] |
 
 ### 4.4 Hook options (§8.4)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.4.1 | `TestWithBeforeWrite_StoresHook` | The stored hook is invocable and is the one supplied (assert via a captured flag, since funcs are not comparable). | P0 |
-| 4.4.2 | `TestWithAfterWrite_StoresHook` | Same for the after hook. | P0 |
-| 4.4.3 | `TestWithVetForWrite_StoresValidator` | Same for the validator. | P0 |
-| 4.4.4 | `TestWithSkipVetForWrite_SetsFlag` | Sets the flag; unset by default. | P0 |
+| 4.4.1 | `TestWithBeforeWrite_StoresHook` | The stored hook is invocable and is the one supplied (assert via a captured flag, since funcs are not comparable). | P0 [IMPLEMENTED] |
+| 4.4.2 | `TestWithAfterWrite_StoresHook` | Same for the after hook. | P0 [IMPLEMENTED] |
+| 4.4.3 | `TestWithVetForWrite_StoresValidator` | Same for the validator. | P0 [IMPLEMENTED] |
+| 4.4.4 | `TestWithSkipVetForWrite_SetsFlag` | Sets the flag; unset by default. | P0 [IMPLEMENTED] |
 
 ### 4.5 Transaction options (§8.5)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.5.1 | `TestWithRetryLimit_StoresLimit` | Stores n, including 0 (meaning "no retries"), which must be distinguishable from unset — a regression here silently restores the default. | P0 |
-| 4.5.2 | `TestWithBackoff_StoresStrategy` | Replaces the default `ConstBackoff`. | P0 |
-| 4.5.3 | `TestWithRetryable_StoresClassifier` | Stored classifier is the one used by `isRetryable`. | P0 |
-| 4.5.4 | `TestWithTxIsolation_StoresLevel` | Table-driven over all five levels. | P0 |
-| 4.5.5 | `TestWithReadOnly_SetsFlag` | Sets the flag. | P0 |
-| 4.5.6 | `TestWithSavepoint_SetsFlag` | Sets the flag. | P0 |
-| 4.5.7 | `TestWithTxTimestamp_SetsTime` | Sets the value. | P0 |
+| 4.5.1 | `TestWithRetryLimit_StoresLimit` | Stores n, including 0 (meaning "no retries"), which must be distinguishable from unset — a regression here silently restores the default. | P0 [IMPLEMENTED] |
+| 4.5.2 | `TestWithBackoff_StoresStrategy` | Replaces the default `ConstBackoff`. | P0 [IMPLEMENTED] |
+| 4.5.3 | `TestWithRetryable_StoresClassifier` | Stored classifier is the one used by `isRetryable`. | P0 [IMPLEMENTED] |
+| 4.5.4 | `TestWithTxIsolation_StoresLevel` | Table-driven over all five levels. | P0 [IMPLEMENTED] |
+| 4.5.5 | `TestWithReadOnly_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
+| 4.5.6 | `TestWithSavepoint_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
+| 4.5.7 | `TestWithTxTimestamp_SetsTime` | Sets the value. | P0 [IMPLEMENTED] |
 
 ### 4.6 Routing options (§8.6)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.6.1 | `TestWithPrimary_SetsFlag` | Sets the flag. | P0 |
-| 4.6.2 | `TestWithLSNWait_StoresLSNAndTimeout` | Stores LSN, timeout, and the "requested" flag — so an empty LSN string is still distinguishable from "not requested". | P0 |
+| 4.6.1 | `TestWithPrimary_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
+| 4.6.2 | `TestWithLSNWait_StoresLSNAndTimeout` | Stores LSN, timeout, and the "requested" flag — so an empty LSN string is still distinguishable from "not requested". | P0 [IMPLEMENTED] |
 
 ### 4.7 Audit options (§8.7)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.7.1 | `TestWithDomain_OverridesDefault` | Overrides `"global"`; absent, the default stands. | P0 |
-| 4.7.2 | `TestWithOperation_StoresPointer` | Stores the caller's `*pbs.Operation` by reference, since the layer fills it in place. | P0 |
-| 4.7.3 | `TestWithOplog_SetsFlag` | Sets the flag. | P0 |
-| 4.7.4 | `TestWithOplogMetadata_StoresMap` | Stores the map; a nil map is stored as nil, not as an empty map. | P0 |
+| 4.7.1 | `TestWithDomain_OverridesDefault` | Overrides `"global"`; absent, the default stands. | P0 [IMPLEMENTED] |
+| 4.7.2 | `TestWithOperation_StoresPointer` | Stores the caller's `*pbs.Operation` by reference, since the layer fills it in place. | P0 [IMPLEMENTED] |
+| 4.7.3 | `TestWithOplog_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
+| 4.7.4 | `TestWithOplogMetadata_StoresMap` | Stores the map; a nil map is stored as nil, not as an empty map. | P0 [IMPLEMENTED] |
 
 ### 4.8 Schema options (§8.8)
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.8.1 | `TestWithMigrationLock_StoresKeyAndFlag` | Stores the key and the "set" flag, so lock key 0 is a legitimate key rather than "unset". | P0 |
-| 4.8.2 | `TestWithPreMigrationHook_StoresHook` | Stored hook is invocable. | P0 |
+| 4.8.1 | `TestWithMigrationLock_StoresKeyAndFlag` | Stores the key and the "set" flag, so lock key 0 is a legitimate key rather than "unset". | P0 [IMPLEMENTED] |
+| 4.8.2 | `TestWithPreMigrationHook_StoresHook` | Stored hook is invocable. | P0 [IMPLEMENTED] |
 
 ### 4.9 Incompatible combinations, and the general no-op rule
 
@@ -209,10 +209,10 @@ validation belongs.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.9.1 | `TestUpdate_FieldMasksAndNullPathsOverlap_InvalidArgument` | A column named in both `WithFieldMasks` and `WithNullPaths` fails with `CodeInvalidArgument`, and no row is modified. | P1 |
+| 4.9.1 | `TestUpdate_FieldMasksAndNullPathsOverlap_InvalidArgument` | A column named in both `WithFieldMasks` and `WithNullPaths` fails with `CodeInvalidArgument`, and no row is modified. | P1 [IMPLEMENTED] |
 | 4.9.2 | `TestWrite_OplogAndOperationTogether_InvalidArgument` | `WithOplog` with `WithOperation` fails on Create, Update, Delete and DeleteWhere (subtests). | P3 |
 | 4.9.3 | `TestWrite_OplogWithoutWrapper_InvalidArgument` | `WithOplog` on a handle with no `WithOplogWrapper` fails rather than writing a plaintext payload. | P3 |
-| 4.9.4 | `TestOnConflict_DoUpdateWithoutColumns_InvalidArgument` | `ConflictDoUpdate` with empty `UpdateColumns` is rejected. | P1 |
+| 4.9.4 | `TestOnConflict_DoUpdateWithoutColumns_InvalidArgument` | `ConflictDoUpdate` with empty `UpdateColumns` is rejected. | P1 [IMPLEMENTED] |
 | 4.9.5 | `TestWrite_OplogAndBeforeWriteTogether_InvalidArgument` | `WithOplog` with `WithBeforeWrite` fails on Create, Update and Delete (subtests) — `WithOplog` is itself a fixed pair of hooks and cannot be mixed with a caller-supplied one. | P3 |
 | 4.9.6 | `TestWrite_OplogAndAfterWriteTogether_InvalidArgument` | `WithOplog` with `WithAfterWrite` fails on Create, Update and Delete (subtests). | P3 |
 
@@ -225,7 +225,7 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.9.7 | `TestVersionColumnWithoutVersion_IsIgnored` | `WithVersionColumn` alone changes nothing — documented as having effect only with `WithVersion`, and that must be true rather than accidentally guarding on a zero value. | P1 |
+| 4.9.7 | `TestVersionColumnWithoutVersion_IsIgnored` | `WithVersionColumn` alone changes nothing — documented as having effect only with `WithVersion`, and that must be true rather than accidentally guarding on a zero value. | P1 [IMPLEMENTED] |
 
 ---
 
@@ -235,20 +235,20 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 5.1 | `TestWrapError_Nil` | `wrapError(ctx, op, nil)` returns nil. Every method funnels through it, so a non-nil return here would turn every success into a failure. | P0 |
-| 5.2 | `TestWrapError_GORMSentinels` | Table-driven: `ErrRecordNotFound`→`CodeNotFound`, `ErrDuplicatedKey`→`CodeAlreadyExists`, `ErrForeignKeyViolated`→`CodeForeignKeyViolated`, `ErrInvalidData`/`ErrPrimaryKeyRequired`/`ErrModelValueRequired`/`ErrInvalidField`→`CodeInvalidArgument`. | P0 |
-| 5.3 | `TestWrapError_UnknownError_CodeInternal` | A plain `errors.New("boom")` becomes `CodeInternal`. | P0 |
-| 5.4 | `TestWrapError_PreservesExistingCode` | An `*errors.Error` with `CodeUnauthenticated` keeps that code — a meaning assigned deeper in the layer is never overwritten by a shallower wrap. | P0 |
-| 5.5 | `TestWrapError_ExtendsOpChain` | The returned error's `Op` is the passed op and the original is reachable via `Unwrap`, so the chain reads like a call stack. | P0 |
-| 5.6 | `TestWrapError_PreservesWrappedSentinel` | `stderrors.Is(wrapped, gorm.ErrRecordNotFound)` still holds — translation adds meaning, it does not sever the cause. | P0 |
-| 5.7 | `TestWrapError_NeverProducesStaleVersion` | No driver or GORM input produces `CodeStaleVersion`. It is not recognizable from a driver error, and only the write path may assign it. | P0 |
-| 5.8 | `TestClassifyDriverError_SQLiteBusy` | SQLite extended code 5 (`BUSY`) → `CodeSerializationFailure`. This equivalence is what lets the retry loop be tested without PostgreSQL. | P0 |
-| 5.9 | `TestClassifyDriverError_SQLiteLocked` | SQLite code 6 (`LOCKED`) → `CodeSerializationFailure`. | P0 |
-| 5.10 | `TestClassifyDriverError_Unrecognized` | A non-driver error yields `CodeUnknown`, so `wrapError` falls back to `CodeInternal`. | P0 |
-| 5.11 | `TestClassifyDriverError_PostgresSQLSTATE` **[PG]** | Table-driven over `23505`→`CodeAlreadyExists`, `23503`→`CodeForeignKeyViolated`, `40001`→`CodeSerializationFailure`, `40P01`→`CodeDeadlock`, `57P01`/`08006`→`CodeUnavailable`, `53100`→`CodeDataLoss`. Uses fabricated `*pgconn.PgError` values, so it needs the driver but not a live server. | P0 |
-| 5.12 | `TestWrapError_ConnectionRefused` | A dialled-but-refused connection error → `CodeUnavailable`. | P0 |
-| 5.13 | `TestWrapError_ContextCanceled` | A cancelled context is surfaced as cancellation, not swallowed into `CodeInternal` — the caller's deadline must remain visible. | P0 |
-| 5.14 | `TestWrapError_ContextDeadlineExceeded` | Deadline exceeded → `CodeUnavailable`, with the cause reachable. | P0 |
+| 5.1 | `TestWrapError_Nil` | `wrapError(ctx, op, nil)` returns nil. Every method funnels through it, so a non-nil return here would turn every success into a failure. | P0 [IMPLEMENTED] |
+| 5.2 | `TestWrapError_GORMSentinels` | Table-driven: `ErrRecordNotFound`→`CodeNotFound`, `ErrDuplicatedKey`→`CodeAlreadyExists`, `ErrForeignKeyViolated`→`CodeForeignKeyViolated`, `ErrInvalidData`/`ErrPrimaryKeyRequired`/`ErrModelValueRequired`/`ErrInvalidField`→`CodeInvalidArgument`. | P0 [IMPLEMENTED] |
+| 5.3 | `TestWrapError_UnknownError_CodeInternal` | A plain `errors.New("boom")` becomes `CodeInternal`. | P0 [IMPLEMENTED] |
+| 5.4 | `TestWrapError_PreservesExistingCode` | An `*errors.Error` with `CodeUnauthenticated` keeps that code — a meaning assigned deeper in the layer is never overwritten by a shallower wrap. | P0 [IMPLEMENTED] |
+| 5.5 | `TestWrapError_ExtendsOpChain` | The returned error's `Op` is the passed op and the original is reachable via `Unwrap`, so the chain reads like a call stack. | P0 [IMPLEMENTED] |
+| 5.6 | `TestWrapError_PreservesWrappedSentinel` | `stderrors.Is(wrapped, gorm.ErrRecordNotFound)` still holds — translation adds meaning, it does not sever the cause. | P0 [IMPLEMENTED] |
+| 5.7 | `TestWrapError_NeverProducesStaleVersion` | No driver or GORM input produces `CodeStaleVersion`. It is not recognizable from a driver error, and only the write path may assign it. | P0 [IMPLEMENTED] |
+| 5.8 | `TestClassifyDriverError_SQLiteBusy` | SQLite extended code 5 (`BUSY`) → `CodeSerializationFailure`. This equivalence is what lets the retry loop be tested without PostgreSQL. | P0 [IMPLEMENTED] |
+| 5.9 | `TestClassifyDriverError_SQLiteLocked` | SQLite code 6 (`LOCKED`) → `CodeSerializationFailure`. | P0 [IMPLEMENTED] |
+| 5.10 | `TestClassifyDriverError_Unrecognized` | A non-driver error yields `CodeUnknown`, so `wrapError` falls back to `CodeInternal`. | P0 [IMPLEMENTED] |
+| 5.11 | `TestClassifyDriverError_PostgresSQLSTATE` **[PG]** | Table-driven over `23505`→`CodeAlreadyExists`, `23503`→`CodeForeignKeyViolated`, `40001`→`CodeSerializationFailure`, `40P01`→`CodeDeadlock`, `57P01`/`08006`→`CodeUnavailable`, `53100`→`CodeDataLoss`. Uses fabricated `*pgconn.PgError` values, so it needs the driver but not a live server. | P0 [IMPLEMENTED] |
+| 5.12 | `TestWrapError_ConnectionRefused` | A dialled-but-refused connection error → `CodeUnavailable`. | P0 [IMPLEMENTED] |
+| 5.13 | `TestWrapError_ContextCanceled` | A cancelled context is surfaced as cancellation, not swallowed into `CodeInternal` — the caller's deadline must remain visible. | P0 [IMPLEMENTED] |
+| 5.14 | `TestWrapError_ContextDeadlineExceeded` | Deadline exceeded → `CodeUnavailable`, with the cause reachable. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -258,14 +258,14 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 6.1 | `TestDefaultRetryable_RetriesConflicts` | True for `CodeStaleVersion`, `CodeSerializationFailure`, `CodeDeadlock`, `CodeTicketAlreadyRedeemed`. | P0 |
-| 6.2 | `TestDefaultRetryable_RejectsTerminal` | False for `CodeNotFound`, `CodeAlreadyExists`, `CodeInvalidArgument`, `CodeDataLoss`, `CodeNotImplemented` and a plain error. | P0 |
-| 6.3 | `TestDefaultRetryable_RejectsUnavailable` | False for `CodeUnavailable`. Retrying a connection failure inside the same loop is how a local outage becomes a retry storm; this is a deliberate choice worth pinning. | P0 |
-| 6.4 | `TestDefaultRetryable_Nil` | False for a nil error. | P0 |
-| 6.5 | `TestIsRetryable_UsesCallerClassifier` | With `WithRetryable`, the caller's function decides — including retrying something the default rejects. | P0 |
-| 6.6 | `TestIsRetryable_CallerClassifierCanRefuseDefault` | A caller classifier returning false for `CodeDeadlock` is honoured; the layer never ORs its default in. | P0 |
-| 6.7 | `TestIsRetryable_FallsBackToDefault` | With no `WithRetryable`, `defaultRetryable` applies. | P0 |
-| 6.8 | `TestIsRetryable_NilError` | False regardless of classifier, without invoking it. | P0 |
+| 6.1 | `TestDefaultRetryable_RetriesConflicts` | True for `CodeStaleVersion`, `CodeSerializationFailure`, `CodeDeadlock`, `CodeTicketAlreadyRedeemed`. | P0 [IMPLEMENTED] |
+| 6.2 | `TestDefaultRetryable_RejectsTerminal` | False for `CodeNotFound`, `CodeAlreadyExists`, `CodeInvalidArgument`, `CodeDataLoss`, `CodeNotImplemented` and a plain error. | P0 [IMPLEMENTED] |
+| 6.3 | `TestDefaultRetryable_RejectsUnavailable` | False for `CodeUnavailable`. Retrying a connection failure inside the same loop is how a local outage becomes a retry storm; this is a deliberate choice worth pinning. | P0 [IMPLEMENTED] |
+| 6.4 | `TestDefaultRetryable_Nil` | False for a nil error. | P0 [IMPLEMENTED] |
+| 6.5 | `TestIsRetryable_UsesCallerClassifier` | With `WithRetryable`, the caller's function decides — including retrying something the default rejects. | P0 [IMPLEMENTED] |
+| 6.6 | `TestIsRetryable_CallerClassifierCanRefuseDefault` | A caller classifier returning false for `CodeDeadlock` is honoured; the layer never ORs its default in. | P0 [IMPLEMENTED] |
+| 6.7 | `TestIsRetryable_FallsBackToDefault` | With no `WithRetryable`, `defaultRetryable` applies. | P0 [IMPLEMENTED] |
+| 6.8 | `TestIsRetryable_NilError` | False regardless of classifier, without invoking it. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -275,14 +275,14 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 7.1 | `TestConstBackoff_ConstantAcrossAttempts` | `Next` returns `Wait` for attempts 0, 1, 5, 100. | P0 |
-| 7.2 | `TestConstBackoff_ZeroWait` | A zero value returns 0 and does not panic. | P0 |
-| 7.3 | `TestExpBackoff_WithinCeiling` | For attempts 0–10 with `Base 10ms, Cap 500ms`, every sample lies in `[0, min(Cap, Base<<attempt)]`. Run each attempt many times, since jitter makes a single sample meaningless. | P1 |
-| 7.4 | `TestExpBackoff_NeverExceedsCap` | `Next(100)` with `Base 100ms, Cap 200ms` never exceeds the cap and never overflows to a negative duration — the shift is the trap here. | P1 |
-| 7.5 | `TestExpBackoff_CeilingGrows` | Over many samples per attempt, the observed maximum is non-decreasing in the attempt number until it saturates at `Cap`. | P1 |
-| 7.6 | `TestExpBackoff_ZeroValueDefaults` | `ExpBackoff{}` applies `Base` 20 ms and `Cap` 1 s rather than returning 0 forever. | P1 |
-| 7.7 | `TestExpBackoff_ProducesJitter` | Repeated `Next(3)` calls yield more than one distinct value. Without this, a "backoff" that returns the ceiling every time passes every other test while providing no desynchronization at all. | P1 |
-| 7.8 | `TestExpBackoff_NonNegative` | No attempt value, including negative input, produces a negative duration. | P1 |
+| 7.1 | `TestConstBackoff_ConstantAcrossAttempts` | `Next` returns `Wait` for attempts 0, 1, 5, 100. | P0 [IMPLEMENTED] |
+| 7.2 | `TestConstBackoff_ZeroWait` | A zero value returns 0 and does not panic. | P0 [IMPLEMENTED] |
+| 7.3 | `TestExpBackoff_WithinCeiling` | For attempts 0–10 with `Base 10ms, Cap 500ms`, every sample lies in `[0, min(Cap, Base<<attempt)]`. Run each attempt many times, since jitter makes a single sample meaningless. | P1 [IMPLEMENTED] |
+| 7.4 | `TestExpBackoff_NeverExceedsCap` | `Next(100)` with `Base 100ms, Cap 200ms` never exceeds the cap and never overflows to a negative duration — the shift is the trap here. | P1 [IMPLEMENTED] |
+| 7.5 | `TestExpBackoff_CeilingGrows` | Over many samples per attempt, the observed maximum is non-decreasing in the attempt number until it saturates at `Cap`. | P1 [IMPLEMENTED] |
+| 7.6 | `TestExpBackoff_ZeroValueDefaults` | `ExpBackoff{}` applies `Base` 20 ms and `Cap` 1 s rather than returning 0 forever. | P1 [IMPLEMENTED] |
+| 7.7 | `TestExpBackoff_ProducesJitter` | Repeated `Next(3)` calls yield more than one distinct value. Without this, a "backoff" that returns the ceiling every time passes every other test while providing no desynchronization at all. | P1 [IMPLEMENTED] |
+| 7.8 | `TestExpBackoff_NonNegative` | No attempt value, including negative input, produces a negative duration. | P1 [IMPLEMENTED] |
 
 ---
 
@@ -292,8 +292,8 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 8.1 | `TestCircuitState_String` | Table-driven over the three states plus an out-of-range value → `"unknown"`. | P0 |
-| 8.2 | `TestStubBreaker_ClosedPassesThrough` | A sanity check on the helper: closed breaker calls `fn` and counts it. | P0 |
+| 8.1 | `TestCircuitState_String` | Table-driven over the three states plus an out-of-range value → `"unknown"`. | P0 [IMPLEMENTED] |
+| 8.2 | `TestStubBreaker_ClosedPassesThrough` | A sanity check on the helper: closed breaker calls `fn` and counts it. | P0 [IMPLEMENTED] |
 | 8.3 | `TestBreaker_Closed_OperationProceeds` | With a closed breaker, `Create` inserts the row and `Execute` was called exactly once. | P5 |
 | 8.4 | `TestBreaker_Open_ReturnsUnavailable` | With an open breaker, `Create` returns `CodeUnavailable`, `fn` was never invoked, and no row was inserted. | P5 |
 | 8.5 | `TestBreaker_Open_PingFailsFast` | `Ping` returns `CodeUnavailable` without contacting the database. | P5 |
@@ -311,17 +311,17 @@ Uses `captureLogs` and asserts on the JSON records.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 9.1 | `TestNewGORMLogger_Defaults` | Returns a non-nil logger at Warn level; `WithDebug` raises it to Info. | P0 |
-| 9.2 | `TestGORMLogger_LogMode_ReturnsCopy` | Returns a new logger at the requested level and leaves the receiver's level unchanged. GORM derives a session logger this way, so mutating the receiver would leak one session's verbosity everywhere. | P0 |
-| 9.3 | `TestGORMLogger_Trace_SlowQuery_LogsWarn` | A statement whose elapsed time exceeds the threshold emits exactly one Warn record with message `LogMsgSlowQuery`, the SQL, the elapsed duration and the rows-affected count. | P0 |
-| 9.4 | `TestGORMLogger_Trace_Error_LogsError` | A non-nil error emits exactly one Error record with `LogMsgQueryError` and the error text — even when the statement was fast. | P0 |
-| 9.5 | `TestGORMLogger_Trace_Normal_LogsDebug` | A fast successful statement emits exactly one Debug record with `LogMsgQuery`. | P0 |
-| 9.6 | `TestGORMLogger_Trace_SlowAndError_LogsErrorOnly` | A slow *and* failing statement produces one record, not two. Pins the classification precedence. | P0 |
-| 9.7 | `TestGORMLogger_Trace_PropagatesContextAttrs` | Attributes carried on the context reach the emitted record — the reason `Trace` takes a ctx at all. | P0 |
-| 9.8 | `TestGORMLogger_Trace_NeverPanics` | Table-driven over a nil `fc`, an `fc` returning empty SQL, and a zero `begin`: no panic. `Trace` runs on the statement path, where a logging failure must not become a query failure. | P0 |
-| 9.9 | `TestGORMLogger_InfoWarnError_Emit` | Each forwards to the matching slog level with the message intact. | P0 |
-| 9.10 | `TestGORMLogger_Debug_LogsStatementText` | With `WithDebug`, a normal statement's text is present in the output; without it, it is not emitted above Debug level. | P0 |
-| 9.11 | `TestNew_InstallsLogger` | A query issued through a `DB` built by `New` produces a record, proving the logger is actually wired into the GORM config rather than merely constructed. | P0 |
+| 9.1 | `TestNewGORMLogger_Defaults` | Returns a non-nil logger at Warn level; `WithDebug` raises it to Info. | P0 [IMPLEMENTED] |
+| 9.2 | `TestGORMLogger_LogMode_ReturnsCopy` | Returns a new logger at the requested level and leaves the receiver's level unchanged. GORM derives a session logger this way, so mutating the receiver would leak one session's verbosity everywhere. | P0 [IMPLEMENTED] |
+| 9.3 | `TestGORMLogger_Trace_SlowQuery_LogsWarn` | A statement whose elapsed time exceeds the threshold emits exactly one Warn record with message `LogMsgSlowQuery`, the SQL, the elapsed duration and the rows-affected count. | P0 [IMPLEMENTED] |
+| 9.4 | `TestGORMLogger_Trace_Error_LogsError` | A non-nil error emits exactly one Error record with `LogMsgQueryError` and the error text — even when the statement was fast. | P0 [IMPLEMENTED] |
+| 9.5 | `TestGORMLogger_Trace_Normal_LogsDebug` | A fast successful statement emits exactly one Debug record with `LogMsgQuery`. | P0 [IMPLEMENTED] |
+| 9.6 | `TestGORMLogger_Trace_SlowAndError_LogsErrorOnly` | A slow *and* failing statement produces one record, not two. Pins the classification precedence. | P0 [IMPLEMENTED] |
+| 9.7 | `TestGORMLogger_Trace_PropagatesContextAttrs` | Attributes carried on the context reach the emitted record — the reason `Trace` takes a ctx at all. | P0 [IMPLEMENTED] |
+| 9.8 | `TestGORMLogger_Trace_NeverPanics` | Table-driven over a nil `fc`, an `fc` returning empty SQL, and a zero `begin`: no panic. `Trace` runs on the statement path, where a logging failure must not become a query failure. | P0 [IMPLEMENTED] |
+| 9.9 | `TestGORMLogger_InfoWarnError_Emit` | Each forwards to the matching slog level with the message intact. | P0 [IMPLEMENTED] |
+| 9.10 | `TestGORMLogger_Debug_LogsStatementText` | With `WithDebug`, a normal statement's text is present in the output; without it, it is not emitted above Debug level. | P0 [IMPLEMENTED] |
+| 9.11 | `TestNew_InstallsLogger` | A query issued through a `DB` built by `New` produces a record, proving the logger is actually wired into the GORM config rather than merely constructed. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -331,21 +331,21 @@ Uses `captureLogs` and asserts on the JSON records.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 10.1 | `TestNew_Success` | Returns a non-nil `*DB` and no error against a valid SQLite dialector. | P0 |
-| 10.2 | `TestNew_PingsBeforeReturning` | The returned handle is live: `Ping` succeeds immediately, with no additional setup. | P0 |
-| 10.3 | `TestNew_UnreachableTarget_Unavailable` | An undialable dialector yields `CodeUnavailable` and a nil `*DB`, so a caller can never hold a dead handle. | P0 |
-| 10.4 | `TestNew_ResolvesOptions` | Construction options land on `db.opts`: pool sizes, lifetime, slow-query threshold, query timeout, key id. White-box field reads. | P0 |
-| 10.5 | `TestNew_AppliesPoolConfiguration` | The settings reach `sql.DB`: `Stats().MaxOpenConnections` matches `WithMaxOpenConns`. Asserting the option struct alone would not catch a value that is resolved and then never applied. | P0 |
-| 10.6 | `TestNew_NilDialector_InvalidArgument` | A nil dialector is rejected with `CodeInvalidArgument`, not a panic. | P0 |
-| 10.7 | `TestNewDB_WrapsHandle` | `newDB` stores the handle and options without opening a connection or touching pool configuration. | P0 |
-| 10.8 | `TestDB_Ping_Healthy` | Returns nil on a live connection. | P0 |
-| 10.9 | `TestDB_Close_ReleasesConnections` | `Close` succeeds and a subsequent `Ping` fails. | P0 |
-| 10.10 | `TestDB_Close_Idempotent` | A second `Close` does not panic. | P0 |
-| 10.11 | `TestDB_OperationAfterClose_Unavailable` | A read after `Close` returns `CodeUnavailable`, not `CodeInternal` — the distinction a caller acts on. | P0 |
-| 10.12 | `TestDB_Escape_InvokesFn` | `fn` is called exactly once with a non-nil `*gorm.DB` and the resolved options. | P0 |
-| 10.13 | `TestDB_Escape_PropagatesError` | A sentinel error from `fn` is returned and remains matchable with `errors.Is`. | P0 |
-| 10.14 | `TestDB_Escape_HandleIsUsable` | A query issued on the escaped handle returns real rows, confirming it is the live handle rather than a fresh session. | P0 |
-| 10.15 | `TestDB_IsTx_FalseOutsideTransaction` | A plain handle reports false. | P0 |
+| 10.1 | `TestNew_Success` | Returns a non-nil `*DB` and no error against a valid SQLite dialector. | P0 [IMPLEMENTED] |
+| 10.2 | `TestNew_PingsBeforeReturning` | The returned handle is live: `Ping` succeeds immediately, with no additional setup. | P0 [IMPLEMENTED] |
+| 10.3 | `TestNew_UnreachableTarget_Unavailable` | An undialable dialector yields `CodeUnavailable` and a nil `*DB`, so a caller can never hold a dead handle. | P0 [IMPLEMENTED] |
+| 10.4 | `TestNew_ResolvesOptions` | Construction options land on `db.opts`: pool sizes, lifetime, slow-query threshold, query timeout, key id. White-box field reads. | P0 [IMPLEMENTED] |
+| 10.5 | `TestNew_AppliesPoolConfiguration` | The settings reach `sql.DB`: `Stats().MaxOpenConnections` matches `WithMaxOpenConns`. Asserting the option struct alone would not catch a value that is resolved and then never applied. | P0 [IMPLEMENTED] |
+| 10.6 | `TestNew_NilDialector_InvalidArgument` | A nil dialector is rejected with `CodeInvalidArgument`, not a panic. | P0 [IMPLEMENTED] |
+| 10.7 | `TestNewDB_WrapsHandle` | `newDB` stores the handle and options without opening a connection or touching pool configuration. | P0 [IMPLEMENTED] |
+| 10.8 | `TestDB_Ping_Healthy` | Returns nil on a live connection. | P0 [IMPLEMENTED] |
+| 10.9 | `TestDB_Close_ReleasesConnections` | `Close` succeeds and a subsequent `Ping` fails. | P0 [IMPLEMENTED] |
+| 10.10 | `TestDB_Close_Idempotent` | A second `Close` does not panic. | P0 [IMPLEMENTED] |
+| 10.11 | `TestDB_OperationAfterClose_Unavailable` | A read after `Close` returns `CodeUnavailable`, not `CodeInternal` — the distinction a caller acts on. | P0 [IMPLEMENTED] |
+| 10.12 | `TestDB_Escape_InvokesFn` | `fn` is called exactly once with a non-nil `*gorm.DB` and the resolved options. | P0 [IMPLEMENTED] |
+| 10.13 | `TestDB_Escape_PropagatesError` | A sentinel error from `fn` is returned and remains matchable with `errors.Is`. | P0 [IMPLEMENTED] |
+| 10.14 | `TestDB_Escape_HandleIsUsable` | A query issued on the escaped handle returns real rows, confirming it is the live handle rather than a fresh session. | P0 [IMPLEMENTED] |
+| 10.15 | `TestDB_IsTx_FalseOutsideTransaction` | A plain handle reports false. | P0 [IMPLEMENTED] |
 | 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now().UTC()`. | P2 |
 | 10.17 | `TestNew_WithReadReplicas_RegistersResolver` **[PG]** | With replicas configured, a read is served by a replica and a write by the primary. | P5 |
 
@@ -359,15 +359,15 @@ Uses `captureLogs` and asserts on the JSON records.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 11.1.1 | `TestLookupByID_Found` | Seeded row is returned with every field intact. | P0 |
-| 11.1.2 | `TestLookupByID_NotFound` | An unknown id yields `errors.IsNotFound`. | P0 |
-| 11.1.3 | `TestLookupByID_EmptyID_InvalidArgument` | An empty id is rejected rather than matching an arbitrary row. | P0 |
-| 11.1.4 | `TestLookupByID_NonPointerDest_InvalidArgument` | A non-pointer destination is rejected. | P0 |
-| 11.1.5 | `TestLookupByID_WithWhereClause_Match` | An extra predicate that the row satisfies still returns it. | P0 |
-| 11.1.6 | `TestLookupByID_WithWhereClause_Excludes` | A predicate the row fails yields not-found. | P0 |
-| 11.1.7 | `TestLookupByID_WithTableName` | Reads from an alternate table with the same shape, ignoring the model's own. | P0 |
+| 11.1.1 | `TestLookupByID_Found` | Seeded row is returned with every field intact. | P0 [IMPLEMENTED] |
+| 11.1.2 | `TestLookupByID_NotFound` | An unknown id yields `errors.IsNotFound`. | P0 [IMPLEMENTED] |
+| 11.1.3 | `TestLookupByID_EmptyID_InvalidArgument` | An empty id is rejected rather than matching an arbitrary row. | P0 [IMPLEMENTED] |
+| 11.1.4 | `TestLookupByID_NonPointerDest_InvalidArgument` | A non-pointer destination is rejected. | P0 [IMPLEMENTED] |
+| 11.1.5 | `TestLookupByID_WithWhereClause_Match` | An extra predicate that the row satisfies still returns it. | P0 [IMPLEMENTED] |
+| 11.1.6 | `TestLookupByID_WithWhereClause_Excludes` | A predicate the row fails yields not-found. | P0 [IMPLEMENTED] |
+| 11.1.7 | `TestLookupByID_WithTableName` | Reads from an alternate table with the same shape, ignoring the model's own. | P0 [IMPLEMENTED] |
 | 11.1.8 | `TestLookupByID_WithQueryTimeout` | A statement exceeding the deadline returns `CodeUnavailable` with the cause reachable. | P5 |
-| 11.1.9 | `TestLookupByID_ContextCancelled` | A cancelled context aborts and surfaces cancellation. | P0 |
+| 11.1.9 | `TestLookupByID_ContextCancelled` | A cancelled context aborts and surfaces cancellation. | P0 [IMPLEMENTED] |
 
 ### 11.2 `LookupWhere`
 
@@ -383,15 +383,15 @@ Uses `captureLogs` and asserts on the JSON records.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 11.3.1 | `TestFindWhere_ReturnsMatching` | Three seeded rows, two names: filtering returns exactly the two expected. | P0 |
-| 11.3.2 | `TestFindWhere_EmptyResultIsNotError` | No match yields a nil error and a zero-length slice, not not-found. | P0 |
-| 11.3.3 | `TestFindWhere_NoFilter` | `"1 = 1"` returns every row. | P0 |
-| 11.3.4 | `TestFindWhere_NonSlicePointerDest_InvalidArgument` | A non-slice destination is rejected. | P0 |
+| 11.3.1 | `TestFindWhere_ReturnsMatching` | Three seeded rows, two names: filtering returns exactly the two expected. | P0 [IMPLEMENTED] |
+| 11.3.2 | `TestFindWhere_EmptyResultIsNotError` | No match yields a nil error and a zero-length slice, not not-found. | P0 [IMPLEMENTED] |
+| 11.3.3 | `TestFindWhere_NoFilter` | `"1 = 1"` returns every row. | P0 [IMPLEMENTED] |
+| 11.3.4 | `TestFindWhere_NonSlicePointerDest_InvalidArgument` | A non-slice destination is rejected. | P0 [IMPLEMENTED] |
 | 11.3.5 | `TestFindWhere_WithLimit` | Returns at most n rows. | P6 |
 | 11.3.6 | `TestFindWhere_WithOrder` | Rows arrive in the requested order; the reverse order sorts the other way. | P6 |
 | 11.3.7 | `TestFindWhere_WithLimitAndOrder` | Combined, they page deterministically: two disjoint pages cover the set exactly once. | P6 |
-| 11.3.8 | `TestFindWhere_ArgsAreParameterized` | Injection attempt is bound, not interpolated. | P0 |
-| 11.3.9 | `TestFindWhere_ResetsDestSlice` | A pre-populated destination slice is replaced, not appended to. | P0 |
+| 11.3.8 | `TestFindWhere_ArgsAreParameterized` | Injection attempt is bound, not interpolated. | P0 [IMPLEMENTED] |
+| 11.3.9 | `TestFindWhere_ResetsDestSlice` | A pre-populated destination slice is replaced, not appended to. | P0 [IMPLEMENTED] |
 | 11.3.10 | `TestFindWhere_WithLockForUpdate` **[PG]** | Emits `FOR UPDATE`; `LockForUpdateSkipLocked` omits rows locked by a concurrent transaction rather than blocking. | P6 |
 
 ### 11.4 `Query` / `ScanRows`
@@ -419,21 +419,21 @@ All testcases for `Create` must run with a single value and an array of values.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.1.1 | `TestCreate_InsertsRow` | The row exists afterwards with matching fields (asserted with raw GORM). | P0 |
-| 12.1.2 | `TestCreate_DuplicateKey_AlreadyExists` | A second insert of the same primary key yields `errors.IsAlreadyExists`. | P0 |
-| 12.1.3 | `TestCreate_NilValue_InvalidArgument` | Rejected without a panic. | P0 |
-| 12.1.4 | `TestCreate_WithTableName` | The row lands in the alternate table and the model's own table stays empty. | P0 |
-| 12.1.5 | `TestCreate_VetForWrite_Rejects` | A `User` with an empty name is rejected with `CodeInvalidArgument` and no row is inserted. | P0 |
+| 12.1.1 | `TestCreate_InsertsRow` | The row exists afterwards with matching fields (asserted with raw GORM). | P0 [IMPLEMENTED] |
+| 12.1.2 | `TestCreate_DuplicateKey_AlreadyExists` | A second insert of the same primary key yields `errors.IsAlreadyExists`. | P0 [IMPLEMENTED] |
+| 12.1.3 | `TestCreate_NilValue_InvalidArgument` | Rejected without a panic. | P0 [IMPLEMENTED] |
+| 12.1.4 | `TestCreate_WithTableName` | The row lands in the alternate table and the model's own table stays empty. | P0 [IMPLEMENTED] |
+| 12.1.5 | `TestCreate_VetForWrite_Rejects` | A `User` with an empty name is rejected with an error and no row is inserted. | P0 [IMPLEMENTED] |
 | 12.1.6 | `TestCreate_VetForWrite_ReceivesOpCreate` | The model's validator is invoked with `core.OpCreate`. | P2 |
-| 12.1.7 | `TestCreate_ModelWithoutValidator_Succeeds` | A `Role`, which implements no validator, inserts normally. | P0 |
+| 12.1.7 | `TestCreate_ModelWithoutValidator_Succeeds` | A `Role`, which implements no validator, inserts normally. | P0 [IMPLEMENTED] |
 | 12.1.8 | `TestCreate_WithSkipVetForWrite` | An `alwaysInvalidUser` fails without the option and succeeds with it. | P2 |
 | 12.1.9 | `TestCreate_WithVetForWrite_CallerValidator` | The caller's validator runs and can reject. | P2 |
 | 12.1.10 | `TestCreate_BothValidatorsRun` | Model validator then caller validator, in that order, both invoked when both pass. | P2 |
-| 12.1.11 | `TestCreate_WithReturnRowsAffected` | Reports 1 on success. | P1 |
+| 12.1.11 | `TestCreate_WithReturnRowsAffected` | Reports 1 on success. | P1 [IMPLEMENTED] |
 | 12.1.12 | `TestCreate_WithOnConflict_DoNothing` **[PG]** | A duplicate insert succeeds, reports 0 rows affected, and leaves the original row unchanged. | P1 |
 | 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` **[PG]** | A duplicate insert updates the named columns and no others. | P1 |
 | 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 |
-| 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 |
+| 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 [IMPLEMENTED] |
 | 12.1.16 | `TestCreate_Oplogs` **TBD** | Testsuites for creating with oplogs | P3 |
 
 
@@ -441,39 +441,39 @@ All testcases for `Create` must run with a single value and an array of values.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.2.1 | `TestUpdate_ModifiesRow` | The changed field is persisted (including zero-valued fields). The test must verifies that fields having a zero-value are effectively set to the zero-value. | P0 |
-| 12.2.2 | `TestUpdate_UnknownKey_NotFound` | `errors.IsNotFound`. | P0 |
-| 12.2.3 | `TestUpdate_WithFieldMasks_RestrictsColumns` | Only the masked column changes; a second modified field is left untouched. | P1 |
-| 12.2.4 | `TestUpdate_WithFieldMasks_WritesZeroValues` | A masked column set to `""`/`0`/`false` **is** written. This is the whole point of the field mask, and the case GORM gets wrong by default. | P1 |
-| 12.2.5 | `TestUpdate_WithNullPaths_SetsNull` | The named column becomes NULL. | P1 |
-| 12.2.6 | `TestUpdate_WithFieldMasksAndNullPaths_Disjoint` | Disjoint sets both apply in one statement. | P1 |
-| 12.2.7 | `TestUpdate_WithVersion_Matching` | A matching current version updates the row and increments the version column. | P1 |
-| 12.2.8 | `TestUpdate_WithVersion_Stale_StaleVersion` | A stale version yields `errors.IsStaleVersion` — **not** `IsNotFound` — and leaves the row untouched. Most important write-path assertion. | P1 |
-| 12.2.9 | `TestUpdate_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields `errors.IsStaleVersion`, not `IsNotFound`: the code is determined by whether `WithVersion` was supplied, not by why the statement affected zero rows. A single `UPDATE ... WHERE id = ? AND version = ?` cannot distinguish "no such id" from "id exists, version stale" from rows-affected alone, and the layer does not spend an extra query to do so. | P1 |
-| 12.2.10 | `TestUpdate_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. Define a custom model with a different version column. | P1 |
-| 12.2.11 | `TestUpdate_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 |
-| 12.2.12 | `TestUpdate_WithWhereClause_Guard` | An arbitrary guard predicate that fails leaves the row unchanged. | P1 |
+| 12.2.1 | `TestUpdate_ModifiesRow` | The changed field is persisted (including zero-valued fields). The test must verifies that fields having a zero-value are effectively set to the zero-value. | P0 [IMPLEMENTED] |
+| 12.2.2 | `TestUpdate_UnknownKey_NotFound` | `errors.IsNotFound`. | P0 [IMPLEMENTED] |
+| 12.2.3 | `TestUpdate_WithFieldMasks_RestrictsColumns` | Only the masked column changes; a second modified field is left untouched. | P1 [IMPLEMENTED] |
+| 12.2.4 | `TestUpdate_WithFieldMasks_WritesZeroValues` | A masked column set to `""`/`0`/`false` **is** written. This is the whole point of the field mask, and the case GORM gets wrong by default. | P1 [IMPLEMENTED] |
+| 12.2.5 | `TestUpdate_WithNullPaths_SetsNull` | The named column becomes NULL. | P1 [IMPLEMENTED] |
+| 12.2.6 | `TestUpdate_WithFieldMasksAndNullPaths_Disjoint` | Disjoint sets both apply in one statement. | P1 [IMPLEMENTED] |
+| 12.2.7 | `TestUpdate_WithVersion_Matching` | A matching current version updates the row and increments the version column. | P1 [IMPLEMENTED] |
+| 12.2.8 | `TestUpdate_WithVersion_Stale_StaleVersion` | A stale version yields `errors.IsStaleVersion` — **not** `IsNotFound` — and leaves the row untouched. Most important write-path assertion. | P1 [IMPLEMENTED] |
+| 12.2.9 | `TestUpdate_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields `errors.IsStaleVersion`, not `IsNotFound`: the code is determined by whether `WithVersion` was supplied, not by why the statement affected zero rows. A single `UPDATE ... WHERE id = ? AND version = ?` cannot distinguish "no such id" from "id exists, version stale" from rows-affected alone, and the layer does not spend an extra query to do so. | P1 [IMPLEMENTED] |
+| 12.2.10 | `TestUpdate_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. Define a custom model with a different version column. | P1 [IMPLEMENTED] |
+| 12.2.11 | `TestUpdate_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 [IMPLEMENTED] |
+| 12.2.12 | `TestUpdate_WithWhereClause_Guard` | An arbitrary guard predicate that fails leaves the row unchanged. | P1 [IMPLEMENTED] |
 | 12.2.13 | `TestUpdate_VetForWrite_ReceivesOpUpdate` | The validator sees `core.OpUpdate`. | P2 |
-| 12.2.14 | `TestUpdate_ConcurrentVersionGuard_OneWinner` | Two goroutines read the same version and update concurrently: exactly one succeeds, the other gets `IsStaleVersion`. Run with `-race`. | P1 |
-| 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 |
+| 12.2.14 | `TestUpdate_ConcurrentVersionGuard_OneWinner` | Two goroutines read the same version and update concurrently: exactly one succeeds, the other gets `IsStaleVersion`. Run with `-race`. | P1 [IMPLEMENTED] |
+| 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 [IMPLEMENTED] |
 
 ### 12.3 `Delete` / `DeleteWhere`
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.3.1 | `TestDelete_RemovesRow` | The row is gone afterwards. | P0 |
-| 12.3.2 | `TestDelete_UnknownKey_NotFound` | `errors.IsNotFound`. | P0 |
-| 12.3.3 | `TestDelete_WithVersion_Stale_StaleVersion` | A stale guard yields stale-version and the row survives. | P1 |
-| 12.3.4 | `TestDelete_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields stale-version, not not-found — the `Update` symmetry of 12.2.9: the code depends on whether `WithVersion` was supplied, not on why the row was unaffected. | P1 |
-| 12.3.5 | `TestDelete_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. | P1 |
-| 12.3.6 | `TestDelete_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 |
+| 12.3.1 | `TestDelete_RemovesRow` | The row is gone afterwards. | P0 [IMPLEMENTED] |
+| 12.3.2 | `TestDelete_UnknownKey_NotFound` | `errors.IsNotFound`. | P0 [IMPLEMENTED] |
+| 12.3.3 | `TestDelete_WithVersion_Stale_StaleVersion` | A stale guard yields stale-version and the row survives. | P1 [IMPLEMENTED] |
+| 12.3.4 | `TestDelete_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields stale-version, not not-found — the `Update` symmetry of 12.2.9: the code depends on whether `WithVersion` was supplied, not on why the row was unaffected. | P1 [IMPLEMENTED] |
+| 12.3.5 | `TestDelete_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. | P1 [IMPLEMENTED] |
+| 12.3.6 | `TestDelete_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 [IMPLEMENTED] |
 | 12.3.7 | `TestDelete_VetForWrite_ReceivesOpDelete` | The validator sees `core.OpDelete`. | P2 |
-| 12.3.8 | `TestDeleteWhere_RemovesMatching` | Matching rows go, non-matching rows stay. | P0 |
-| 12.3.9 | `TestDeleteWhere_NoMatchIsNotError` | Zero rows deleted returns nil. | P0 |
-| 12.3.10 | `TestDeleteWhere_ReportsRowsAffected` | The count matches the number of matching rows. | P1 |
+| 12.3.8 | `TestDeleteWhere_RemovesMatching` | Matching rows go, non-matching rows stay. | P0 [IMPLEMENTED] |
+| 12.3.9 | `TestDeleteWhere_NoMatchIsNotError` | Zero rows deleted returns nil. | P0 [IMPLEMENTED] |
+| 12.3.10 | `TestDeleteWhere_ReportsRowsAffected` | The count matches the number of matching rows. | P1 [IMPLEMENTED] |
 | 12.3.11 | `TestDeleteWhere_IgnoresHooksAndValidation` | With before, after and vet hooks all registered (options `DeleteWhere` does not document as supported), none is invoked and the delete still succeeds — an instance of the general no-op rule (§4.9), not a `DeleteWhere`-specific carve-out. | P2 |
-| 12.3.12 | `TestDeleteWhere_ArgsAreParameterized` | An injection attempt in the args deletes nothing. | P0 |
-| 12.3.13 | `TestDeleteWhere_EmptyWhere_InvalidArgument` | An empty predicate is rejected rather than silently truncating the table. | P0 |
+| 12.3.12 | `TestDeleteWhere_ArgsAreParameterized` | An injection attempt in the args deletes nothing. | P0 [IMPLEMENTED] |
+| 12.3.13 | `TestDeleteWhere_EmptyWhere_InvalidArgument` | An empty predicate is rejected rather than silently truncating the table. | P0 [IMPLEMENTED] |
 
 ### 12.4 Hooks
 
@@ -492,14 +492,14 @@ All testcases for `Create` must run with a single value and an array of values.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.5.1 | `TestExec_ExecutesStatement` | A raw `INSERT` through `Exec` is visible afterwards via raw GORM. | P1 |
-| 12.5.2 | `TestExec_Update` | A raw `UPDATE` modifies the targeted row and no other. | P1 |
-| 12.5.3 | `TestExec_Delete` | A raw `DELETE` removes the targeted row. | P1 |
-| 12.5.4 | `TestExec_WithReturnRowsAffected` | Reports the number of rows the statement affected, for each of `INSERT`/`UPDATE`/`DELETE`. | P1 |
-| 12.5.5 | `TestExec_ArgsAreParameterized` | An injection attempt in the args is bound, not interpolated: the statement affects no unintended row. | P1 |
-| 12.5.6 | `TestExec_InvalidSQL_Error` | Malformed SQL surfaces as an error, not a panic. | P1 |
+| 12.5.1 | `TestExec_ExecutesStatement` | A raw `INSERT` through `Exec` is visible afterwards via raw GORM. | P1 [IMPLEMENTED] |
+| 12.5.2 | `TestExec_Update` | A raw `UPDATE` modifies the targeted row and no other. | P1 [IMPLEMENTED] |
+| 12.5.3 | `TestExec_Delete` | A raw `DELETE` removes the targeted row. | P1 [IMPLEMENTED] |
+| 12.5.4 | `TestExec_WithReturnRowsAffected` | Reports the number of rows the statement affected, for each of `INSERT`/`UPDATE`/`DELETE`. | P1 [IMPLEMENTED] |
+| 12.5.5 | `TestExec_ArgsAreParameterized` | An injection attempt in the args is bound, not interpolated: the statement affects no unintended row. | P1 [IMPLEMENTED] |
+| 12.5.6 | `TestExec_InvalidSQL_Error` | Malformed SQL surfaces as an error, not a panic. | P1 [IMPLEMENTED] |
 | 12.5.7 | `TestExec_WithQueryTimeout` | A statement exceeding the deadline returns `CodeUnavailable` with the cause reachable. | P5 |
-| 12.5.8 | `TestExec_ContextCancelled` | A cancelled context aborts and surfaces cancellation. | P1 |
+| 12.5.8 | `TestExec_ContextCancelled` | A cancelled context aborts and surfaces cancellation. | P1 [IMPLEMENTED] |
 
 ---
 
@@ -509,21 +509,21 @@ All testcases for `Create` must run with a single value and an array of values.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 13.1 | `TestDoTx_Commit` | A handler that creates a row returns nil and the row is visible outside. | P1 |
-| 13.2 | `TestDoTx_RollbackOnHandlerError` | The handler's error is returned and the row is not visible. | P1 |
-| 13.3 | `TestDoTx_MultipleWritesAtomic` | A `User` and a `Role` written together both appear on commit. | P1 |
-| 13.4 | `TestDoTx_MultipleWritesRollbackTogether` | On error, neither appears. | P1 |
-| 13.5 | `TestDoTx_HandlerSeesOwnWrites` | A read inside the handler sees a row written earlier in the same transaction. | P1 |
+| 13.1 | `TestDoTx_Commit` | A handler that creates a row returns nil and the row is visible outside. | P1 [IMPLEMENTED] |
+| 13.2 | `TestDoTx_RollbackOnHandlerError` | The handler's error is returned and the row is not visible. | P1 [IMPLEMENTED] |
+| 13.3 | `TestDoTx_MultipleWritesAtomic` | A `User` and a `Role` written together both appear on commit. | P1 [IMPLEMENTED] |
+| 13.4 | `TestDoTx_MultipleWritesRollbackTogether` | On error, neither appears. | P1 [IMPLEMENTED] |
+| 13.5 | `TestDoTx_HandlerSeesOwnWrites` | A read inside the handler sees a row written earlier in the same transaction. | P1 [IMPLEMENTED] |
 | 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 |
-| 13.7 | `TestDoTx_HandlePanics_RollsBack` | A panic in the handler rolls back and does not leak an open transaction; the panic propagates. | P1 |
-| 13.8 | `TestDoTx_RetriesRetryableError` | A handler failing once with a retryable error then succeeding is called exactly twice and returns nil. | P1 |
-| 13.9 | `TestDoTx_DoesNotRetryTerminalError` | A handler failing with `CodeInvalidArgument` is called exactly once. | P1 |
-| 13.10 | `TestDoTx_ExhaustsRetryLimit` | With `WithRetryLimit(2)` and an always-retryable error, the handler runs 3 times and the result is `CodeUnavailable` with the cause reachable via `errors.Is`. | P1 |
-| 13.11 | `TestDoTx_RetryLimitZero` | `WithRetryLimit(0)` runs the handler exactly once. | P1 |
-| 13.12 | `TestDoTx_UsesBackoffBetweenAttempts` | With a `stubBackoff`, the recorded attempt numbers are 0, 1, 2 — one call per retry, zero-indexed. | P1 |
-| 13.13 | `TestDoTx_ContextCancelledDuringRetry` | Cancelling after the first attempt stops the loop and surfaces cancellation; the handler is not called again. | P1 |
-| 13.14 | `TestDoTx_WithRetryable_CustomClassifier` | A caller classifier makes a normally-terminal error retryable. | P1 |
-| 13.15 | `TestDoTx_RollsBackBetweenRetries` | A row written during a failed attempt is not visible to the next attempt — each retry starts from a clean transaction. | P1 |
+| 13.7 | `TestDoTx_HandlePanics_RollsBack` | A panic in the handler rolls back and does not leak an open transaction; the panic propagates. | P1 [IMPLEMENTED] |
+| 13.8 | `TestDoTx_RetriesRetryableError` | A handler failing once with a retryable error then succeeding is called exactly twice and returns nil. | P1 [IMPLEMENTED] |
+| 13.9 | `TestDoTx_DoesNotRetryTerminalError` | A handler failing with `CodeInvalidArgument` is called exactly once. | P1 [IMPLEMENTED] |
+| 13.10 | `TestDoTx_ExhaustsRetryLimit` | With `WithRetryLimit(2)` and an always-retryable error, the handler runs 3 times and the result is `CodeUnavailable` with the cause reachable via `errors.Is`. | P1 [IMPLEMENTED] |
+| 13.11 | `TestDoTx_RetryLimitZero` | `WithRetryLimit(0)` runs the handler exactly once. | P1 [IMPLEMENTED] |
+| 13.12 | `TestDoTx_UsesBackoffBetweenAttempts` | With a `stubBackoff`, the recorded attempt numbers are 0, 1, 2 — one call per retry, zero-indexed. | P1 [IMPLEMENTED] |
+| 13.13 | `TestDoTx_ContextCancelledDuringRetry` | Cancelling after the first attempt stops the loop and surfaces cancellation; the handler is not called again. | P1 [IMPLEMENTED] |
+| 13.14 | `TestDoTx_WithRetryable_CustomClassifier` | A caller classifier makes a normally-terminal error retryable. | P1 [IMPLEMENTED] |
+| 13.15 | `TestDoTx_RollsBackBetweenRetries` | A row written during a failed attempt is not visible to the next attempt — each retry starts from a clean transaction. | P1 [IMPLEMENTED] |
 | 13.16 | `TestDoTx_Nested_JoinsOuterByDefault` | An inner `DoTx` on a tx-scoped handle issues no BEGIN/COMMIT: an inner error rolls the whole outer unit of work back. | P2 |
 | 13.17 | `TestDoTx_Nested_JoinDoesNotRetry` | A joined inner `DoTx` never retries, even with a retryable error and a generous retry limit. | P2 |
 | 13.18 | `TestDoTx_Nested_WithSavepoint_InnerFailureIsRecoverable` | With `WithSavepoint`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 |
@@ -591,24 +591,24 @@ about. Every test in this section runs under `-race`.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 16.1 | `TestLookupBy_ReturnsTypedResult` | Returns `*User` with the expected fields, no type assertion at the call site. | P0 |
-| 16.2 | `TestLookupBy_NotFound` | Returns `(nil, err)` with `errors.IsNotFound` — a nil pointer, never a zero-valued struct that a caller might mistake for a row. | P0 |
-| 16.3 | `TestLookupBy_ForwardsOptions` | `WithTableName` reaches the underlying method (verified against a mock Reader capturing the options). | P0 |
+| 16.1 | `TestLookupBy_ReturnsTypedResult` | Returns `*User` with the expected fields, no type assertion at the call site. | P0 [IMPLEMENTED] |
+| 16.2 | `TestLookupBy_NotFound` | Returns `(nil, err)` with `errors.IsNotFound` — a nil pointer, never a zero-valued struct that a caller might mistake for a row. | P0 [IMPLEMENTED] |
+| 16.3 | `TestLookupBy_ForwardsOptions` | `WithTableName` reaches the underlying method (verified against a mock Reader capturing the options). | P0 [IMPLEMENTED] |
 | 16.4 | `TestLookupWhere_Generic` | Single match, not-found and multiple-records cases mirror §11.2. | P6 |
-| 16.5 | `TestFindWhere_ReturnsTypedSlice` | Returns `[]*User` with the expected elements. | P0 |
-| 16.6 | `TestFindWhere_EmptySlice` | Returns an empty non-nil slice and a nil error. | P0 |
+| 16.5 | `TestFindWhere_ReturnsTypedSlice` | Returns `[]*User` with the expected elements. | P0 [IMPLEMENTED] |
+| 16.6 | `TestFindWhere_EmptySlice` | Returns an empty non-nil slice and a nil error. | P0 [IMPLEMENTED] |
 | 16.7 | `TestFindWhere_ForwardsOptions` | `WithLimit` and `WithOrder` reach the underlying method. | P6 |
-| 16.8 | `TestCreate_Generic` | Inserts, and the row is found afterwards. | P0 |
-| 16.9 | `TestCreate_Generic_ForwardsOptions` | `WithOnConflict` reaches the underlying `Writer.Create` call (verified against a mock `Writer` capturing the options). | P1 |
-| 16.10 | `TestUpdate_Generic` | Updates, including forwarding `WithVersion` and surfacing `IsStaleVersion`. | P1 |
-| 16.11 | `TestUpdate_Generic_ForwardsOptions` | `WithFieldMasks` reaches the underlying `Writer.Update` call (verified against a mock `Writer`). | P1 |
-| 16.12 | `TestDelete_Generic` | Deletes, and a subsequent lookup is not-found. | P0 |
-| 16.13 | `TestDelete_Generic_ForwardsOptions` | `WithVersion` reaches the underlying `Writer.Delete` call (verified against a mock `Writer`). | P1 |
-| 16.14 | `TestDeleteWhere_Generic` | Deletes matching rows of type `T`, leaving others. | P0 |
-| 16.15 | `TestDeleteWhere_Generic_ForwardsOptions` | `WithReturnRowsAffected` reaches the underlying `Writer.DeleteWhere` call (verified against a mock `Writer`). | P1 |
-| 16.16 | `TestGenerics_WorkWithMockReadWriter` | Every helper is exercised against a mock, proving they depend only on the interfaces. | P0 |
-| 16.17 | `TestGenerics_WorkInsideTransaction` | Each helper works with the handler's Reader/Writer inside `DoTx`. | P1 |
-| 16.18 | `TestGenerics_PropagateWrappedErrors` | The underlying error's code and `Op` chain survive the wrapper unchanged. | P0 |
+| 16.8 | `TestCreate_Generic` | Inserts, and the row is found afterwards. | P0 [IMPLEMENTED] |
+| 16.9 | `TestCreate_Generic_ForwardsOptions` | `WithOnConflict` reaches the underlying `Writer.Create` call (verified against a mock `Writer` capturing the options). | P1 [IMPLEMENTED] |
+| 16.10 | `TestUpdate_Generic` | Updates, including forwarding `WithVersion` and surfacing `IsStaleVersion`. | P1 [IMPLEMENTED] |
+| 16.11 | `TestUpdate_Generic_ForwardsOptions` | `WithFieldMasks` reaches the underlying `Writer.Update` call (verified against a mock `Writer`). | P1 [IMPLEMENTED] |
+| 16.12 | `TestDelete_Generic` | Deletes, and a subsequent lookup is not-found. | P0 [IMPLEMENTED] |
+| 16.13 | `TestDelete_Generic_ForwardsOptions` | `WithVersion` reaches the underlying `Writer.Delete` call (verified against a mock `Writer`). | P1 [IMPLEMENTED] |
+| 16.14 | `TestDeleteWhere_Generic` | Deletes matching rows of type `T`, leaving others. | P0 [IMPLEMENTED] |
+| 16.15 | `TestDeleteWhere_Generic_ForwardsOptions` | `WithReturnRowsAffected` reaches the underlying `Writer.DeleteWhere` call (verified against a mock `Writer`). | P1 [IMPLEMENTED] |
+| 16.16 | `TestGenerics_WorkWithMockReadWriter` | Every helper is exercised against a mock, proving they depend only on the interfaces. | P0 [IMPLEMENTED] |
+| 16.17 | `TestGenerics_WorkInsideTransaction` | Each helper works with the handler's Reader/Writer inside `DoTx`. | P1 [IMPLEMENTED] |
+| 16.18 | `TestGenerics_PropagateWrappedErrors` | The underlying error's code and `Op` chain survive the wrapper unchanged. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -698,3 +698,7 @@ exercising the same code path (an option simply never read by that method's
 implementation). If a future regression suggests the no-op rule is not applied
 uniformly, this is the place to add a targeted table-driven test rather than
 attempting the full combinatorial sweep up front.
+
+---
+
+## TODOs

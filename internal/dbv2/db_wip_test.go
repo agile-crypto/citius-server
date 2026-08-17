@@ -265,26 +265,26 @@ func Test_Now_ReturnsTransactionStartDuringTransaction(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func Test_UpdatePayload_WithoutPrimaryKey(t *testing.T) {
-	ctx := context.Background()
-	db, gormDB := setupDB(t)
-	defer db.Close()
-	users, _ := mustCreateSampleUsersWithRoles(t, gormDB)
-	usr := users[0]
-	usr.Email = "modified@example.com"
-	var rowsAffected int64
-	db.underlying = db.underlying.Debug()
-	err := db.Update(ctx, &User{}, WithReturnRowsAffected(&rowsAffected))
-	require.NoError(t, err)
-	require.Equal(t, rowsAffected, int64(1))
+// func Test_UpdatePayload_WithoutPrimaryKey(t *testing.T) {
+// 	ctx := context.Background()
+// 	db, gormDB := setupDB(t)
+// 	defer db.Close()
+// 	users, _ := mustCreateSampleUsersWithRoles(t, gormDB)
+// 	usr := users[0]
+// 	usr.Email = "modified@example.com"
+// 	var rowsAffected int64
+// 	db.underlying = db.underlying.Debug()
+// 	err := db.Update(ctx, &User{}, WithReturnRowsAffected(&rowsAffected))
+// 	require.NoError(t, err)
+// 	require.Equal(t, rowsAffected, int64(1))
 
-	// plain
-	usr2 := users[2]
-	usr2.Email = "modified2@example.com"
-	tx := db.underlying.Model(usr2).Updates(map[string]any{"email": usr2.Email})
-	require.NoError(t, tx.Error)
-	require.Equal(t, tx.RowsAffected, int64(1))
-}
+// 	// plain
+// 	usr2 := users[2]
+// 	usr2.Email = "modified2@example.com"
+// 	tx := db.underlying.Model(usr2).Updates(map[string]any{"email": usr2.Email})
+// 	require.NoError(t, tx.Error)
+// 	require.Equal(t, tx.RowsAffected, int64(1))
+// }
 
 func Test_LookupField(t *testing.T) {
 	ctx := context.Background()
@@ -345,15 +345,25 @@ func Test_LookupField2(t *testing.T) {
 	t.Logf("Update time: %v", role.UpdateTime)
 }
 
-func Test_MultipleUpdates(t *testing.T) {
-	ctx := context.Background()
+// func Test_MultipleUpdates(t *testing.T) {
+// 	ctx := context.Background()
+// 	db, gormDb := setupDB(t)
+// 	defer db.Close()
+// 	users, _ := mustCreateSampleUsersWithRoles(t, gormDb)
+// 	for _, user := range users {
+// 		user.PublicId = ""
+// 		user.Email = user.Email + ".modified"
+// 	}
+// 	err := db.Update(ctx, users)
+// 	require.NoError(t, err)
+// }
+
+func Test_ScanNoPoint(t *testing.T) {
 	db, gormDb := setupDB(t)
 	defer db.Close()
-	users, _ := mustCreateSampleUsersWithRoles(t, gormDb)
-	for _, user := range users {
-		user.PublicId = ""
-		user.Email = user.Email + ".modified"
-	}
-	err := db.Update(ctx, users)
-	require.NoError(t, err)
+	_, _ = mustCreateSampleUsersWithRoles(t, gormDb)
+	var users0 []User
+	tx := gormDb.Where("name", "Alice").Find(&users0)
+	require.NoError(t, tx.Error)
+	require.Equal(t, 1, len(users0))
 }

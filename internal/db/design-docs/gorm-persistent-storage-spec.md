@@ -305,7 +305,7 @@ contract.
                                      → non-nil return aborts the write
 3. Validation                        core.VetForWriter on the model, then any
                                      WithVetForWrite fn — both skipped only under
-                                     WithSkipVetForWrite; failure ⇒ ErrInvalidArgument
+                                     WithSkipVetForWrite; failure ⇒ vet for write error
 4. Statement                         field masks / null paths / where predicates /
                                      version CAS / ON CONFLICT / locking clause /
                                      query timeout applied here

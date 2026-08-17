@@ -31,11 +31,9 @@ type User struct {
 	// @gotags: gorm:"not null"
 	Email string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty" gorm:"not null"`
 	// @gotags: gorm:"not null;uniqueIndex:user_version_idx"
-	Version uint32 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty" gorm:"not null;uniqueIndex:user_version_idx"`
-	// @gotags: gorm:"not null"
-	CreateTime *timestamp.Timestamp `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null"`
-	// @gotags: gorm:"not null"
-	UpdateTime *timestamp.Timestamp `protobuf:"bytes,6,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null"`
+	Version    uint32               `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty" gorm:"not null;uniqueIndex:user_version_idx"`
+	CreateTime *timestamp.Timestamp `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	UpdateTime *timestamp.Timestamp `protobuf:"bytes,6,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// @gotags: gorm:"not null"
 	RoleId string `protobuf:"bytes,7,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty" gorm:"not null"`
 	// @gotags: gorm:"foreignKey:RoleId"
@@ -153,11 +151,9 @@ type Role struct {
 	// @gotags: gorm:"primaryKey;not null"
 	PublicId string `protobuf:"bytes,1,opt,name=public_id,json=publicId,proto3" json:"public_id,omitempty" gorm:"primaryKey;not null"`
 	// @gotags: gorm:"not null;uniqueIndex"
-	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not null;uniqueIndex"`
-	// @gotags: gorm:"not null"
-	CreateTime *timestamp.Timestamp `protobuf:"bytes,3,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null"`
-	// @gotags: gorm:"not null"
-	UpdateTime    *timestamp.Timestamp `protobuf:"bytes,4,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null"`
+	Name          string               `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not null;uniqueIndex"`
+	CreateTime    *timestamp.Timestamp `protobuf:"bytes,3,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	UpdateTime    *timestamp.Timestamp `protobuf:"bytes,4,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
