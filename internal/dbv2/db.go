@@ -10,11 +10,15 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 
+	"github.com/agile-crypto/citius-server/internal/core"
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 const unknownDBType = "unknown"
+const updateTimeColumnName = "update_time"
+const createTimeColumnName = "create_time"
 
 // DBName is the type of database used (eg. Postgres, MySQL, SQLite).
 // It is used to select dialect-specific behaviour.
@@ -93,6 +97,7 @@ var _ ReadWriter = (*DB)(nil)
 //   - [WithQueryTimeout]       — default per-statement deadline.
 //   - [WithOplogWrapper]       — AEAD wrapper for audit payloads (required for audit writes).
 //   - [WithOplogKeyID]         — default wrapping key id for audit payloads.
+//   - [WithLogger]             — slog logger to use for DB logs.
 func Open(ctx context.Context, dbName DBName, url string, opt ...Option) (*DB, error) {
 	const op = "dbv2.Open"
 	switch dbName {
@@ -134,6 +139,7 @@ func Open(ctx context.Context, dbName DBName, url string, opt ...Option) (*DB, e
 //   - [WithQueryTimeout]       — default per-statement deadline.
 //   - [WithOplogWrapper]       — AEAD wrapper for audit payloads (required for audit writes).
 //   - [WithOplogKeyID]         — default wrapping key id for audit payloads.
+//   - [WithLogger]             — slog logger to use for DB logs.
 func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, error) {
 	const op = "dbv2.New"
 
@@ -159,7 +165,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 	}
 
 	gormDB, err := gorm.Open(dialector, &gorm.Config{
-		Logger: newGORMLogger(opts.withSlowQueryThreshold, opts.withDebug),
+		Logger: newGORMLogger(opts.withLogger, opts.withSlowQueryThreshold, opts.withDebug),
 
 		// One UTC clock for the whole layer. GORM stamps autoCreateTime and
 		// autoUpdateTime from NowFunc, so pinning it here keeps those columns
@@ -171,9 +177,10 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// lets classifyDriverError produce CodeAlreadyExists without importing
 		// the driver.
 		TranslateError: true,
-		// By default, nested transactions are disabled to avoid the overhead of savepoints cause by
-		// default transactions on CREATE, UPDATE, and DELETE. Overriden per-call when [WithSavepoint] is used.
-		DisableNestedTransaction: true,
+		// NOTE: Optional savepoint is not implemented. Transactions are always nested.
+		// // By default, nested transactions are disabled to avoid the overhead of savepoints cause by
+		// // default transactions on CREATE, UPDATE, and DELETE. Overriden per-call when [WithSavepoint] is used.
+		// DisableNestedTransaction: true,
 	})
 	if err != nil {
 		return nil, wrapErrorIfNotNil(ctx, op, err)
@@ -314,8 +321,8 @@ func (db *DB) execute(ctx context.Context, op errors.Op, opts options, fn func(c
 }
 
 // readSession builds the GORM session shared by every read: context propagation,
-// the table override, the extra predicate and the row-locking clause. If [WithQueryTimeout] is set,
-// the context is replaced with a timeout-bound one for the duration of the statement.
+// and the following options: [WithQueryTimeout], [WithTableName], [WithWhereClause].
+// If [WithQueryTimeout] is set, the context is replaced with a timeout-bound one for the duration of the statement.
 //
 // Options that shape the result set ([WithLimit], [WithOrder]) are applied by the
 // methods that document them, not here.
@@ -334,9 +341,6 @@ func (db *DB) readSession(ctx context.Context, opts options) *gorm.DB {
 	}
 	if opts.withWhereClause != "" {
 		tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
-	}
-	if locking, ok := lockingClause(opts.withLockForUpdate); ok {
-		tx = tx.Clauses(locking)
 	}
 	return tx
 }
@@ -404,7 +408,6 @@ func requireStatement(ctx context.Context, op errors.Op, sql string) error {
 // Available options:
 //   - [WithTableName]     — override the GORM-derived table name.
 //   - [WithWhereClause]   — append an extra WHERE predicate to the lookup.
-//   - [WithLockForUpdate] — take a row lock (only inside a transaction).
 //   - [WithQueryTimeout]  — per-call statement deadline.
 //   - [WithPrimary]       — force the read to the primary, bypassing replicas.
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
@@ -415,11 +418,6 @@ func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option
 	}
 
 	opts := getOptsFrom(db.opts, opt...)
-	if opts.withLockForUpdate != LockNone {
-		if err := db.checkLockingSupport(ctx, op, opts); err != nil {
-			return err
-		}
-	}
 
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		tx := db.readSession(ctx, opts).
@@ -442,7 +440,6 @@ func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option
 // Available options:
 //   - [WithTableName]     — override the GORM-derived table name.
 //   - [WithWhereClause]   — append an additional WHERE predicate.
-//   - [WithLockForUpdate] — take a row lock (only inside a transaction).
 //   - [WithQueryTimeout]  — per-call statement deadline.
 //   - [WithPrimary]       — force the read to the primary, bypassing replicas.
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
@@ -450,11 +447,6 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 	const op = "dbv2.(DB).LookupWhere"
 
 	opts := getOptsFrom(db.opts, opt...)
-	if opts.withLockForUpdate != LockNone {
-		if err := db.checkLockingSupport(ctx, op, opts); err != nil {
-			return err
-		}
-	}
 
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		tx := db.readSession(ctx, opts)
@@ -490,7 +482,6 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 //   - [WithWhereClause]   — append an additional WHERE predicate.
 //   - [WithLimit]         — bound the number of rows returned.
 //   - [WithOrder]         — impose a deterministic ordering.
-//   - [WithLockForUpdate] — take row locks (only inside a transaction).
 //   - [WithQueryTimeout]  — per-call statement deadline.
 //   - [WithPrimary]       — force the read to the primary, bypassing replicas.
 //   - [WithLSNWait]       — wait for a replica to catch up before reading.
@@ -498,11 +489,6 @@ func (db *DB) FindWhere(ctx context.Context, dest any, where string, args []any,
 	const op = "dbv2.(DB).FindWhere"
 
 	opts := getOptsFrom(db.opts, opt...)
-	if opts.withLockForUpdate != LockNone {
-		if err := db.checkLockingSupport(ctx, op, opts); err != nil {
-			return err
-		}
-	}
 
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		tx := db.readSession(ctx, opts)
@@ -587,7 +573,7 @@ func (db *DB) ScanRows(ctx context.Context, sql string, args []any, fn func(Rows
 	})
 }
 
-// IsTx implements [Reader.IsTx]: it reports whether this handle is scoped to an
+// IsTx implements [Writer.IsTx]: it reports whether this handle is scoped to an
 // open transaction.
 //
 // The signal is the statement's connection pool: GORM replaces it with the
@@ -603,7 +589,7 @@ func (db *DB) IsTx() bool {
 	return ok
 }
 
-// Now implements [Reader.Now]: the enclosing transaction's timestamp, or the
+// Now implements [Writer.Now]: the enclosing transaction's timestamp, or the
 // current statement time outside a transaction.
 //
 // UTC is returned to match the NowFunc [Open] installs, so a value read here and
@@ -613,35 +599,309 @@ func (db *DB) IsTx() bool {
 //   - None.
 func (db *DB) Now(ctx context.Context) (time.Time, error) {
 	const op = "dbv2.(DB).Now"
-	switch db.dbName {
-	case DBNameSQLite:
-		const layoutSQLite = "2006-01-02 15:04:05"
-		var nowStr string
-		err := db.Query(ctx, &nowStr, "select current_timestamp", nil)
-		if err != nil {
-			return time.Time{}, wrapErrorIfNotNil(ctx, op, err)
+	if db.IsTx() {
+		if db.opts.withTxTimestamp.IsZero() {
+			return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
+				"transaction timestamp is not set but transaction is in progress")
 		}
-		now, err := time.ParseInLocation(layoutSQLite, nowStr, time.UTC)
-		return now.UTC(), wrapErrorIfNotNil(ctx, op, err)
-	case DBNamePostgres:
-		var now time.Time
-		err := db.Query(ctx, &now, "select current_timestamp", nil)
-		return now.UTC(), wrapErrorIfNotNil(ctx, op, err)
-	default:
-		return time.Time{}, errors.New(ctx, op, errors.CodeNotImplemented,
-			"current timestamp query is not implemented for dialect %q", db.underlying.Dialector.Name())
+		return db.opts.withTxTimestamp, nil
 	}
+	return db.underlying.NowFunc(), nil
 }
 
 // ---------------------------------------------------------------------------
 // Writer
 // ---------------------------------------------------------------------------
 
+// validateWriteOptions rejects option combinations the layer cannot honour
+// together. Per §8 an option a method does not use is silently ignored; only
+// mutually incompatible ones are an error, because there the caller has asked
+// for two things at once and any precedence rule the layer invented would be a
+// silent decision on their behalf.
+func validateWriteOptions(ctx context.Context, op errors.Op, opts options) error {
+	if opts.withOplog && opts.withOperation != nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"WithOplog and WithOperation are mutually exclusive")
+	}
+	if opts.withOplog && (opts.withBeforeWrite != nil || opts.withAfterWrite != nil) {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"WithOplog cannot be combined with WithBeforeWrite or WithAfterWrite: "+
+				"it is itself the pair of hooks that performs the audit write")
+	}
+	if oc := opts.withOnConflict; oc != nil {
+		if len(oc.Columns) == 0 {
+			return errors.New(ctx, op, errors.CodeInvalidArgument,
+				"WithOnConflict requires a conflict target")
+		}
+		if oc.Action == ConflictDoUpdate && len(oc.UpdateColumns) == 0 {
+			return errors.New(ctx, op, errors.CodeInvalidArgument,
+				"ConflictDoUpdate requires UpdateColumns")
+		}
+	}
+
+	// Audit recording is phase 3. Refusing is deliberate rather than ignoring the
+	// option: a caller who passed WithOperation and got an untouched descriptor
+	// back would go on to build an audit entry describing nothing.
+	if opts.withOplog || opts.withOperation != nil {
+		return errors.New(ctx, op, errors.CodeNotImplemented,
+			"audit recording (WithOplog / WithOperation) lands in phase 3 (not yet implemented)")
+	}
+	return nil
+}
+
+// firstCommonColumn reports the first column present in both sets, which is how
+// [WithFieldMasks] and [WithNullPaths] contradict each other.
+func firstCommonColumn(a, b []string) (string, bool) {
+	if len(a) == 0 || len(b) == 0 {
+		return "", false
+	}
+	seen := make(map[string]struct{}, len(a))
+	for _, c := range a {
+		seen[c] = struct{}{}
+	}
+	for _, c := range b {
+		if _, ok := seen[c]; ok {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// writeSession builds the GORM session shared by every write: context
+// propagation, and the following options: [WithQueryTimeout], [WithTableName], [WithWhereClause],
+// [WithSkipDefaultTransaction]. If [WithQueryTimeout] is set, the context is
+// replaced with a timeout-bound one for the duration of the statement.
+func (db *DB) writeSession(ctx context.Context, opts options) *gorm.DB {
+	var tx *gorm.DB
+	if opts.withQueryTimeout > 0 {
+		ctx0, cancel := context.WithTimeout(ctx, opts.withQueryTimeout)
+		defer cancel()
+		tx = db.underlying.WithContext(ctx0)
+	} else {
+		tx = db.underlying.WithContext(ctx)
+	}
+	if opts.withTableName != "" {
+		tx = tx.Table(opts.withTableName)
+	}
+	if opts.withWhereClause != "" {
+		tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
+	}
+	if opts.withSkipDefaultTransaction {
+		tx = tx.Session(&gorm.Session{SkipDefaultTransaction: true})
+	}
+	return tx
+}
+
+// schemaOf parses the GORM schema of value, which is how the layer resolves
+// column names and reads field values without the caller having to declare them.
+func (db *DB) schemaOf(value any) (*schema.Schema, error) {
+	stmt := db.underlying.Statement
+	if err := stmt.Parse(value); err != nil {
+		return nil, err
+	}
+	return stmt.Schema, nil
+}
+
+// runWrite executes the write execution order of §5 around stmt.
+//
+//  1. circuit breaker      (via db.execute)
+//  2. WithBeforeWrite hook
+//  3. validation           core.VetForWriter, then WithVetForWrite
+//  4. the statement        stmt
+//  5. outcome              rows affected published, then checkRowsCount
+//  6. audit recording      phase 3
+//  7. WithAfterWrite hook
+//
+// checkRowsCount may be nil for statements with no row-count expectation. It runs after
+// the count is published, so a caller reading rows-affected sees 0 even on the
+// stale-version path — which is precisely the observation that makes the
+// distinction actionable.
+func (db *DB) runWrite(
+	ctx context.Context,
+	op errors.Op,
+	opts options,
+	value any,
+	writeOp core.WriteOp,
+	stmt func(ctx context.Context, tx *gorm.DB) (int64, error),
+	checkRowsCount func(ctx context.Context, rows int64) error,
+) error {
+	if err := validateWriteOptions(ctx, op, opts); err != nil {
+		return err
+	}
+
+	return db.execute(ctx, op, opts, func(ctx context.Context) error {
+		// 2 — before-write hook. The handles passed are this one, which inside a
+		// transaction is the transaction-scoped handle, so the hook's own reads
+		// and writes are part of the same unit of work.
+		// TODO: check transaction in progress for before/after hooks, and reject if not.
+		if opts.withBeforeWrite != nil {
+			if !db.IsTx() {
+				return errors.New(ctx, op, errors.CodeInvalidArgument,
+					"WithBeforeWrite hooks requires a transaction-scoped handle, but this DB is not in a transaction")
+			}
+			if err := opts.withBeforeWrite(ctx, db, db, value); err != nil {
+				return errors.Wrap(ctx, op, err)
+			}
+		}
+
+		// 3 — validation. The model's own validator is the unbypassable baseline;
+		// WithVetForWrite is additive and runs after it.
+		if !opts.withSkipVetForWrite {
+			if v, ok := value.(core.VetForWriter); ok {
+				if err := v.VetForWrite(ctx, writeOp); err != nil {
+					return errors.Wrap(ctx, op, err)
+				}
+			}
+			if opts.withVetForWrite != nil {
+				if err := opts.withVetForWrite(ctx, writeOp, value); err != nil {
+					return errors.Wrap(ctx, op, err)
+				}
+			}
+		}
+
+		// 4 — the statement.
+		rows, err := stmt(ctx, db.writeSession(ctx, opts))
+		if err != nil {
+			return wrapErrorIfNotNil(ctx, op, err)
+		}
+
+		// 5 — outcome.
+		if opts.withReturnRowsAffected != nil {
+			*opts.withReturnRowsAffected = rows
+		}
+		if checkRowsCount != nil {
+			if err := checkRowsCount(ctx, rows); err != nil {
+				return err
+			}
+		}
+
+		// 6 — audit recording: phase 3. validateWriteOptions has already refused
+		// the options that would reach it.
+		// TODO: implement audit recording
+
+		// 7 — after-write hook, in the same transaction, so a non-nil return
+		// rolls the write back with it.
+		if opts.withAfterWrite != nil {
+			if !db.IsTx() {
+				return errors.New(ctx, op, errors.CodeInvalidArgument,
+					"WithBeforeWrite hooks requires a transaction-scoped handle, but this DB is not in a transaction")
+			}
+			if err := opts.withAfterWrite(ctx, db, db, value); err != nil {
+				return errors.Wrap(ctx, op, err)
+			}
+		}
+		return nil
+	})
+}
+
+// zeroRowsError chooses between the two meanings of "the statement changed
+// nothing", which §4 insists must never collapse into one another.
+//
+// The choice is made by whether a version guard was *requested*, not by why the
+// statement matched nothing: a single UPDATE ... WHERE id = ? AND version = ?
+// cannot distinguish "no such id" from "id exists, version stale" from the row
+// count alone, and the layer does not spend a second query to find out.
+func zeroRowsError(ctx context.Context, op errors.Op, opts options) error {
+	if opts.withVersion != nil {
+		return errors.New(ctx, op, errors.CodeStaleVersion,
+			"compare-and-swap on %q matched no row: the value was changed or removed concurrently",
+			opts.withVersionColumn)
+	}
+	return errors.New(ctx, op, errors.CodeNotFound, "no row matched")
+}
+
+// onConflictClause maps an [OnConflict] onto the GORM clause.
+func onConflictClause(oc OnConflict) clause.OnConflict {
+	target := make([]clause.Column, 0, len(oc.Columns))
+	for _, c := range oc.Columns {
+		target = append(target, clause.Column{Name: c})
+	}
+
+	out := clause.OnConflict{Columns: target}
+	if oc.Action == ConflictDoUpdate {
+		out.DoUpdates = clause.AssignmentColumns(oc.UpdateColumns)
+		return out
+	}
+	out.DoNothing = true
+	return out
+}
+
+// updatePayload decides what [DB.Update] hands to GORM. The schema argument is the GORM schema of value, and
+// the rv argument is the reflect.Value of value which is how the layer resolves column names and reads field
+// values without the caller having to declare them.
+//
+// With none of [WithFieldMasks] and [WithNullPaths] set, all non-zero fields are considered for update
+// (including zero-valued fields). When only [WithNullPaths] is set, all the fields are considered for update,
+// but the fields specified in [WithNullPaths] will be set to NULL. When both are set, they must be disjoint (not checked by
+// this function).
+//
+// When [WithVersion] is set, the payload's version column contains the incremented value. The caller
+// is responsible for the compare-and-swap guard in the WHERE clause. The caller is also responsible for ensuring that the
+// schema has the version column specified by [WithVersionColumn].
+//
+// If the schema has an update_time column, it will be set to the current time, or the transaction timestamp if the handle is scoped to a transaction.
+func (db *DB) updatePayload(ctx context.Context, op errors.Op, value any, sch *schema.Schema, rv reflect.Value, opts options) (map[string]any, error) {
+	payload := make(map[string]any)
+	fieldMasks := sch.Fields
+
+	if len(opts.withFieldMasks) > 0 {
+		fieldMasks = make([]*schema.Field, 0, len(opts.withFieldMasks))
+		for _, name := range opts.withFieldMasks {
+			f := sch.LookUpField(name)
+			if f == nil {
+				return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
+					"WithFieldMasks names unknown column %q for schema %s", name, sch.Name)
+			}
+			fieldMasks = append(fieldMasks, f)
+		}
+	}
+	for _, f := range fieldMasks {
+		if f.PrimaryKey || !f.Updatable || f.DBName == "" {
+			continue
+		}
+		// zero-valued fields are always considered for update
+		v, _ := f.ValueOf(ctx, rv)
+		payload[f.DBName] = v
+	}
+
+	for _, name := range opts.withNullPaths {
+		f := sch.LookUpField(name)
+		if f == nil {
+			return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
+				"WithNullPaths names unknown column %q for schema %s", name, sch.Name)
+		}
+		// overwrite is safe (either withFieldMasks and withNullPaths are disjoint, or withNullPaths is meant to overwrite the value)
+		payload[f.DBName] = nil
+	}
+
+	// handle version column if WithVersion is set
+	if opts.withVersion != nil {
+		// version column already validated by caller
+		payload[opts.withVersionColumn] = *opts.withVersion + 1
+	}
+
+	// handle update_time (invariant: a model that can be updated must have an update_time column)
+	updateTimeField := sch.LookUpField(updateTimeColumnName)
+	if updateTimeField == nil {
+		return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
+			"schema %s cannot be updated (%s column missing)", sch.Name, updateTimeColumnName)
+	}
+	now, err := db.Now(ctx)
+	if err != nil {
+		return nil, errors.Wrap(ctx, op, err)
+	}
+	payload[updateTimeField.DBName] = now
+
+	return payload, nil
+}
+
 // Create implements [Writer.Create]: it inserts value, running the hooks and
 // validation of the write execution order documented on [Writer].
 //
 // Returns CodeAlreadyExists on a unique-constraint violation unless
-// [WithOnConflict] absorbs it.
+// [WithOnConflict] absorbs it. Note that an absorbed conflict is a success with
+// zero rows affected, so [WithReturnRowsAffected] is the only way to tell an
+// insert from a no-op.
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -651,7 +911,7 @@ func (db *DB) Now(ctx context.Context) (time.Time, error) {
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
 //   - [WithOnConflict]         — make the insert idempotent.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
-//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
+//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every INSERT.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.
 //   - [WithOplog]              — write an audit entry in this transaction.
@@ -659,8 +919,60 @@ func (db *DB) Now(ctx context.Context) (time.Time, error) {
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
 //   - [WithOplogKeyID]         — override the audit wrapping key.
 func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
-	const op = "dbv2.(DB).Create"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	const op errors.Op = "dbv2.(DB).Create"
+
+	if value == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "value must not be nil")
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	return db.runWrite(ctx, op, opts, value, core.OpCreate,
+		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+			if oc := opts.withOnConflict; oc != nil {
+				tx = tx.Clauses(onConflictClause(*oc))
+			}
+			err := db.setCreateAndUpdateTime(ctx, value, op)
+			if err != nil {
+				return 0, err
+			}
+			res := tx.Create(value)
+			return res.RowsAffected, res.Error
+		},
+		// An INSERT that affects no row is not an error: with ON CONFLICT DO
+		// NOTHING that is the idempotent outcome the caller asked for.
+		nil)
+}
+
+// setCreateAndUpdateTime sets the create_time and update_time fields of value to the db.Now() timestamp.
+// If the schema does not have a create_time field, it returns an error (invariant: all models must have a create_time field).
+// If the schema does not have an update_time field, it does nothing.
+func (db *DB) setCreateAndUpdateTime(ctx context.Context, value any, op errors.Op) error {
+	schema, err := db.schemaOf(value)
+	if err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeInvalidArgument))
+	}
+	createTimeField := schema.LookUpField(createTimeColumnName)
+	if createTimeField == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"schema %s has no %s column", schema.Name, createTimeColumnName)
+	}
+	rv := reflect.Indirect(reflect.ValueOf(value))
+	ts, err := db.Now(ctx)
+	if err != nil {
+		return errors.Wrap(ctx, op, err)
+	}
+	err = createTimeField.Set(ctx, rv, ts)
+	if err != nil {
+		return errors.Wrap(ctx, op, err)
+	}
+	updateTimeField := schema.LookUpField(updateTimeColumnName)
+	if updateTimeField != nil {
+		err = updateTimeField.Set(ctx, rv, ts)
+		if err != nil {
+			return errors.Wrap(ctx, op, err)
+		}
+	}
+	return nil
 }
 
 // Update implements [Writer.Update]: it writes value back by primary key.
@@ -669,6 +981,14 @@ func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 // affects zero rows, and CodeNotFound when it affects zero rows without
 // [WithVersion]. The code depends on whether a version guard was requested, not
 // on whether the row exists.
+//
+// On a successful compare-and-swap the model's version field is refreshed to the
+// value now in the row, so the model is not left describing a row that no longer
+// matches it. The *uint32 handed to [WithVersion] is the caller's own expected
+// value and is never modified.
+//
+// Without [WithFieldMasks] the layer writes all non-zero fields, which is subject
+// to GORM's zero-value ambiguity — pass a field mask for any partial update.
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -690,12 +1010,67 @@ func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
 //   - [WithOplogKeyID]         — override the audit wrapping key.
 func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
-	const op = "dbv2.(DB).Update"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	const op errors.Op = "dbv2.(DB).Update"
+
+	if value == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "value must not be nil")
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	rv := reflect.Indirect(reflect.ValueOf(value))
+	if rv.Kind() != reflect.Struct {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"value must be a struct or pointer to struct, got %T", value)
+	}
+	// withFieldMasks and withNullPaths must be mutually exclusive
+	if col, ok := firstCommonColumn(opts.withFieldMasks, opts.withNullPaths); ok {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"column %q appears in both WithFieldMasks and WithNullPaths", col)
+	}
+	sch, err := db.schemaOf(value)
+	if err != nil {
+		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeInvalidArgument))
+	}
+
+	// check that the version column exists if WithVersion is set
+	if opts.withVersion != nil {
+		if versionField := sch.LookUpField(opts.withVersionColumn); versionField == nil {
+			return errors.New(ctx, op, errors.CodeInvalidArgument,
+				"version column %q does not match any for schema %s", opts.withVersionColumn, sch.Name)
+		}
+	}
+	// Built before the pipeline starts so that a malformed field mask is rejected
+	// without the before-write hook having already run.
+	payload, err := db.updatePayload(ctx, op, value, sch, rv, opts)
+	if err != nil {
+		return err
+	}
+
+	return db.runWrite(ctx, op, opts, value, core.OpUpdate,
+		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+			tx = tx.Model(value)
+			if opts.withWhereClause != "" {
+				tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
+			}
+			if opts.withVersion != nil {
+				tx = tx.Where(clause.Eq{Column: clause.Column{Name: opts.withVersionColumn}, Value: *opts.withVersion})
+			}
+			res := tx.Updates(payload)
+			return res.RowsAffected, res.Error
+		},
+		func(ctx context.Context, rows int64) error {
+			if rows == 0 {
+				return zeroRowsError(ctx, op, opts)
+			}
+			return nil
+		})
 }
 
 // Delete implements [Writer.Delete]: it removes the row identified by value's
 // primary key.
+//
+// Returns CodeStaleVersion when [WithVersion] is supplied and the statement
+// affects zero rows, and CodeNotFound when it affects zero rows without it.
 //
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
@@ -707,7 +1082,7 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
-//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
+//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every DELETE.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.
 //   - [WithOplog]              — write an audit entry in this transaction.
@@ -715,16 +1090,55 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
 //   - [WithOplogKeyID]         — override the audit wrapping key.
 func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
-	const op = "dbv2.(DB).Delete"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	const op errors.Op = "dbv2.(DB).Delete"
+
+	if value == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "value must not be nil")
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	var versionField *schema.Field
+	if opts.withVersion != nil {
+		sch, err := db.schemaOf(value)
+		if err != nil {
+			return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeInvalidArgument))
+		}
+		if versionField = sch.LookUpField(opts.withVersionColumn); versionField == nil {
+			return errors.New(ctx, op, errors.CodeInvalidArgument,
+				"version column %q does not match any for schema %s", opts.withVersionColumn, sch.Name)
+		}
+	}
+
+	return db.runWrite(ctx, op, opts, value, core.OpDelete,
+		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+			if opts.withWhereClause != "" {
+				tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
+			}
+			if opts.withVersion != nil {
+				tx = tx.Where(clause.Eq{Column: clause.Column{Name: opts.withVersionColumn}, Value: *opts.withVersion})
+			}
+			res := tx.Delete(value)
+			return res.RowsAffected, res.Error
+		},
+		func(ctx context.Context, rows int64) error {
+			if rows == 0 {
+				return zeroRowsError(ctx, op, opts)
+			}
+			return nil
+		})
 }
 
 // DeleteWhere implements [Writer.DeleteWhere]: a bulk delete of every row
 // matching where/args. Zero rows deleted is not an error.
 //
+// The predicate is required. GORM would refuse an unconditional delete anyway,
+// but failing here names the reason instead of surfacing a GORM sentinel for
+// what is a caller mistake.
+//
 // Available options:
 //   - [WithTableName]          — override the GORM-derived table name.
 //   - [WithReturnRowsAffected] — expose the number of rows deleted.
+//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every DELETE.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.
 //   - [WithOplog]              — write an audit entry in this transaction.
@@ -732,8 +1146,33 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
 //   - [WithOplogKeyID]         — override the audit wrapping key.
 func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []any, opt ...Option) error {
-	const op = "dbv2.(DB).DeleteWhere"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	const op errors.Op = "dbv2.(DB).DeleteWhere"
+
+	if model == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "model must not be nil")
+	}
+	if strings.TrimSpace(where) == "" {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"where must not be empty: an unconditional bulk delete must be spelled out")
+	}
+
+	opts := getOptsFrom(db.opts, opt...)
+	if err := validateWriteOptions(ctx, op, opts); err != nil {
+		return err
+	}
+
+	// Deliberately not routed through runWrite: DeleteWhere is hook-free and
+	// vet-free because there is no single model instance to hand them.
+	return db.execute(ctx, op, opts, func(ctx context.Context) error {
+		res := db.writeSession(ctx, opts).Where(where, args...).Delete(model)
+		if res.Error != nil {
+			return wrapErrorIfNotNil(ctx, op, res.Error)
+		}
+		if opts.withReturnRowsAffected != nil {
+			*opts.withReturnRowsAffected = res.RowsAffected
+		}
+		return nil
+	})
 }
 
 // Exec implements [Writer.Exec]: a parameterized raw DML statement.
@@ -742,37 +1181,91 @@ func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []a
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) error {
-	const op = "dbv2.(DB).Exec"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	const op errors.Op = "dbv2.(DB).Exec"
+
+	if err := requireStatement(ctx, op, sql); err != nil {
+		return err
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	return db.execute(ctx, op, opts, func(ctx context.Context) error {
+		res := db.underlying.WithContext(ctx).Exec(sql, args...)
+		if res.Error != nil {
+			return wrapErrorIfNotNil(ctx, op, res.Error)
+		}
+		if opts.withReturnRowsAffected != nil {
+			*opts.withReturnRowsAffected = res.RowsAffected
+		}
+		return nil
+	})
 }
 
 // DoTx implements [Writer.DoTx]: it runs handler as one atomic unit of work,
 // retrying transient conflicts per the caller's policy.
 //
+// The layer owns the loop; the caller owns the policy. Retry exhaustion is
+// reported as CodeUnavailable wrapping the last cause, which stays reachable via
+// errors.Is, and a cancelled context ends the loop rather than being swallowed.
+//
 // On a handle that is already transaction-scoped the outer transaction is joined
 // unless [WithSavepoint] is given; see that option for the full semantics.
+// Neither nested path retries: replaying only the inner body of a transaction
+// the caller owns would not replay the caller's earlier statements.
 //
 // Available options:
 //   - [WithRetryLimit]   — maximum retry attempts (default 3).
 //   - [WithBackoff]      — delay curve between attempts.
 //   - [WithRetryable]    — replace the default retry classifier.
 //   - [WithTxIsolation]  — set the isolation level before the first statement.
-//   - [WithReadOnly]     — mark the transaction read-only.
+//   - [WithReadOnly]     — mark the transaction read-only (NOT_IMPLEMENTED).
 //   - [WithSavepoint]    — nest via SAVEPOINT instead of joining the outer tx.
 //   - [WithQueryTimeout] — statement deadline for the transaction's statements.
 func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
-	const op = "dbv2.(DB).DoTx"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
-}
+	const op errors.Op = "dbv2.(DB).DoTx"
 
-// runInTx begins a transaction, builds a transaction-scoped *DB with [newDB],
-// passes it to handler as both Reader and Writer, and commits or rolls back on
-// the handler's return.
-//
-// It performs exactly one attempt; the retry loop belongs to [DB.DoTx].
-func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
-	const op = "dbv2.(DB).runInTx"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 1: not implemented")
+	if handler == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "handler must not be nil")
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	if opts.withQueryTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.withQueryTimeout)
+		defer cancel()
+	}
+
+	if db.IsTx() && !opts.withSavepoint {
+		// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
+		// transaction's owner can roll the whole unit of work back.
+		return handler(ctx, db, db)
+	}
+
+	backoff := opts.withBackoff
+	if backoff == nil {
+		backoff = ConstBackoff{Wait: DefaultBackoffWait}
+	}
+
+	for attempt := 0; ; attempt++ {
+		err := db.runInTx(ctx, handler, opts)
+		if err == nil {
+			return nil
+		}
+		if !isRetryable(opts, err) {
+			return err
+		}
+		if attempt >= opts.withRetryLimit {
+			return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnavailable),
+				errors.WithMessage("retry limit of %d exhausted", opts.withRetryLimit))
+		}
+
+		timer := time.NewTimer(backoff.Next(attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Wrap(ctx, op, ctx.Err(), errors.WithCode(errors.CodeUnavailable))
+		case <-timer.C:
+		}
+	}
 }
 
 // AdvisoryLock implements [Writer.AdvisoryLock]: it blocks until the advisory

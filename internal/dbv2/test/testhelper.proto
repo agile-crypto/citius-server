@@ -9,34 +9,34 @@ option go_package = "github.ibm.com/citius/citius-server/internal/dbv2/testhelpe
 message User {
     // @gotags: gorm:"primaryKey;not null" 
     string public_id = 1;
-    // @gotags: gorm:"not null"
+    // @gotags: gorm:"not null;uniqueIndex:user_version_idx"
     string name = 2;
     // @gotags: gorm:"not null"
     string email = 3;
-    // @gotags: gorm:"not null"
+    // @gotags: gorm:"not null;uniqueIndex:user_version_idx"
     uint32 version = 4;
-    // @gotags: gorm:"not null;autoCreateTime"
+    // @gotags: gorm:"not null"
     caas.timestamp.v1.Timestamp create_time = 5;
-    // @gotags: gorm:"not null;autoUpdateTime"
+    // @gotags: gorm:"not null"
     caas.timestamp.v1.Timestamp update_time = 6;
     // @gotags: gorm:"not null"
     string role_id = 7;
-    // @gotags: gorm:"foreignKey:RoleID"
+    // @gotags: gorm:"foreignKey:RoleId"
     Role role = 8;
     // @gotags: gorm:"not null;default:true"
     bool active = 9;
-    // @gotags: gorm:"foreignKey:UserID"
+    // @gotags: gorm:"foreignKey:UserId"
     repeated UserMetadata metadata = 10;
 }
 
 message Role {
     // @gotags: gorm:"primaryKey;not null" 
     string public_id = 1;
-    // @gotags: gorm:"not_null"
+    // @gotags: gorm:"not null;uniqueIndex"
     string name = 2;
-    // @gotags: gorm:"not null;autoCreateTime"
+    // @gotags: gorm:"not null"
     caas.timestamp.v1.Timestamp create_time = 3;
-    // @gotags: gorm:"not null;autoUpdateTime"
+    // @gotags: gorm:"not null"
     caas.timestamp.v1.Timestamp update_time = 4;
 }
 

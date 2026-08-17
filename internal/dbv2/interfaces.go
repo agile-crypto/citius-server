@@ -108,28 +108,6 @@ type Reader interface {
 	//   - [WithPrimary]        — force the read to the primary, bypassing replicas.
 	//   - [WithLSNWait]        — wait for a replica to catch up before reading.
 	ScanRows(ctx context.Context, sql string, args []any, fn func(Rows) error, opt ...Option) error
-
-	// IsTx reports whether this handle is scoped to an open transaction.
-	//
-	// It lets a repository method join a caller's transaction instead of opening
-	// its own, which is what makes the same method usable standalone or inside an
-	// orchestrator's [Writer.DoTx].
-	//
-	// Available options:
-	//   - None.
-	IsTx() bool
-
-	// Now returns the timestamp of the enclosing transaction, or the current
-	// statement time outside a transaction.
-	//
-	// Every row written in one unit of work must carry the same timestamp: the
-	// oplog chain hashes its create time (so the value written and the value
-	// hashed must be identical), and per-statement autoCreateTime cannot
-	// guarantee that.
-	//
-	// Available options:
-	//   - None.
-	Now(ctx context.Context) (time.Time, error)
 }
 
 // Writer abstracts the write side of a database handle, and is the single choke
@@ -270,6 +248,35 @@ type Writer interface {
 	//   - [WithQueryTimeout]        — per-call statement deadline.
 	Exec(ctx context.Context, sql string, args []any, opt ...Option) error
 
+	// IsTx reports whether this handle is scoped to an open transaction.
+	//
+	// It lets a repository method join a caller's transaction instead of opening
+	// its own, which is what makes the same method usable standalone or inside an
+	// orchestrator's [Writer.DoTx].
+	//
+	// It lives on Writer rather than Reader because both of its uses are write
+	// concerns: [Writer.DoTx] consults it to decide between joining and opening a
+	// transaction, and a repository consults it to decide whether it must open one
+	// before mutating. A read needs no such decision — it is correct on either
+	// handle.
+	//
+	// Available options:
+	//   - None.
+	IsTx() bool
+
+	// Now returns the timestamp of the enclosing transaction, or the current
+	// statement time outside a transaction.
+	//
+	// Every row written in one unit of work must carry the same timestamp: the
+	// oplog chain hashes its create time (so the value written and the value
+	// hashed must be identical), and per-statement autoCreateTime cannot
+	// guarantee that. That makes it a property of the write path — the reason it
+	// sits here and not on [Reader].
+	//
+	// Available options:
+	//   - None.
+	Now(ctx context.Context) (time.Time, error)
+
 	// DoTx executes handler as one atomic unit of work, retrying transient
 	// conflicts.
 	//
@@ -277,7 +284,7 @@ type Writer interface {
 	// the retry policy via [WithRetryLimit], [WithBackoff] and [WithRetryable].
 	// Retry exhaustion returns CodeUnavailable wrapping the last cause.
 	//
-	// When the receiver is already transaction-scoped ([Reader.IsTx] is true),
+	// When the receiver is already transaction-scoped ([Writer.IsTx] is true),
 	// the default is to join the outer transaction: no BEGIN, no COMMIT, no retry
 	// loop, and a handler error propagates to fail the whole unit of work. Pass
 	// [WithSavepoint] to nest instead.

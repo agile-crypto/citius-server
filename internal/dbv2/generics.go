@@ -1,10 +1,6 @@
 package dbv2
 
-import (
-	"context"
-
-	"github.com/agile-crypto/citius-server/internal/errors"
-)
+import "context"
 
 // The functions below restore compile-time type safety at call sites.
 //
@@ -37,8 +33,14 @@ import (
 //
 //	user, err := dbv2.LookupBy[User](ctx, r, "usr_01HX...")
 func LookupBy[T any](ctx context.Context, r Reader, id string, opt ...Option) (*T, error) {
-	const op errors.Op = "dbv2.LookupBy"
-	return nil, errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	var dest T
+	if err := r.LookupByID(ctx, &dest, id, opt...); err != nil {
+		// Returned unwrapped: the underlying method already carries the code and
+		// the Op chain, and a second layer of wrapping would only add noise to a
+		// call that contributes no behaviour of its own.
+		return nil, err
+	}
+	return &dest, nil
 }
 
 // LookupWhere fetches the single row matching where/args and returns it as a
@@ -59,8 +61,11 @@ func LookupBy[T any](ctx context.Context, r Reader, id string, opt ...Option) (*
 //
 //	user, err := dbv2.LookupWhere[User](ctx, r, "email = ?", []any{email})
 func LookupWhere[T any](ctx context.Context, r Reader, where string, args []any, opt ...Option) (*T, error) {
-	const op errors.Op = "dbv2.LookupWhere"
-	return nil, errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	var dest T
+	if err := r.LookupWhere(ctx, &dest, where, args, opt...); err != nil {
+		return nil, err
+	}
+	return &dest, nil
 }
 
 // FindWhere fetches every row matching where/args and returns them as a typed
@@ -83,8 +88,16 @@ func LookupWhere[T any](ctx context.Context, r Reader, where string, args []any,
 //	pending, err := dbv2.FindWhere[Key](ctx, r, "state = ?", []any{statePending},
 //	    dbv2.WithOrder("create_time asc"), dbv2.WithLimit(100))
 func FindWhere[T any](ctx context.Context, r Reader, where string, args []any, opt ...Option) ([]*T, error) {
-	const op errors.Op = "dbv2.FindWhere"
-	return nil, errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	rows := []*T{}
+	if err := r.FindWhere(ctx, &rows, where, args, opt...); err != nil {
+		return nil, err
+	}
+	// Never nil on success: a caller ranging over the result must not have to
+	// distinguish "no rows" from "no slice".
+	if rows == nil {
+		rows = []*T{}
+	}
+	return rows, nil
 }
 
 // Create inserts value, running the hooks and validation of the write execution
@@ -109,8 +122,7 @@ func FindWhere[T any](ctx context.Context, r Reader, where string, args []any, o
 //
 //	err := dbv2.Create(ctx, w, &user)
 func Create[T any](ctx context.Context, w Writer, value *T, opt ...Option) error {
-	const op errors.Op = "dbv2.Create"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	return w.Create(ctx, value, opt...)
 }
 
 // Update writes value back by primary key.
@@ -144,8 +156,7 @@ func Create[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //	    dbv2.WithFieldMasks("name", "version"),
 //	    dbv2.WithVersion(&observed))
 func Update[T any](ctx context.Context, w Writer, value *T, opt ...Option) error {
-	const op errors.Op = "dbv2.Update"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	return w.Update(ctx, value, opt...)
 }
 
 // Delete removes the row identified by value's primary key.
@@ -171,8 +182,7 @@ func Update[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //
 //	err := dbv2.Delete(ctx, w, &user)
 func Delete[T any](ctx context.Context, w Writer, value *T, opt ...Option) error {
-	const op errors.Op = "dbv2.Delete"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	return w.Delete(ctx, value, opt...)
 }
 
 // DeleteWhere removes every row of model type T matching where/args.
@@ -191,6 +201,8 @@ func Delete[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //
 //	err := dbv2.DeleteWhere[KeyVersion](ctx, w, "key_id = ?", []any{keyID})
 func DeleteWhere[T any](ctx context.Context, w Writer, where string, args []any, opt ...Option) error {
-	const op errors.Op = "dbv2.DeleteWhere"
-	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
+	// T is instantiated only so GORM can resolve the table; the zero value is
+	// never written and carries no predicate of its own.
+	var model T
+	return w.DeleteWhere(ctx, &model, where, args, opt...)
 }

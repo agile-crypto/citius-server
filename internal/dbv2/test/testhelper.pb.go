@@ -26,24 +26,24 @@ type User struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// @gotags: gorm:"primaryKey;not null"
 	PublicId string `protobuf:"bytes,1,opt,name=public_id,json=publicId,proto3" json:"public_id,omitempty" gorm:"primaryKey;not null"`
-	// @gotags: gorm:"not null"
-	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not null"`
+	// @gotags: gorm:"not null;uniqueIndex:user_version_idx"
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not null;uniqueIndex:user_version_idx"`
 	// @gotags: gorm:"not null"
 	Email string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty" gorm:"not null"`
+	// @gotags: gorm:"not null;uniqueIndex:user_version_idx"
+	Version uint32 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty" gorm:"not null;uniqueIndex:user_version_idx"`
 	// @gotags: gorm:"not null"
-	Version uint32 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty" gorm:"not null"`
-	// @gotags: gorm:"not null;autoCreateTime"
-	CreateTime *timestamp.Timestamp `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null;autoCreateTime"`
-	// @gotags: gorm:"not null;autoUpdateTime"
-	UpdateTime *timestamp.Timestamp `protobuf:"bytes,6,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null;autoUpdateTime"`
+	CreateTime *timestamp.Timestamp `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null"`
+	// @gotags: gorm:"not null"
+	UpdateTime *timestamp.Timestamp `protobuf:"bytes,6,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null"`
 	// @gotags: gorm:"not null"
 	RoleId string `protobuf:"bytes,7,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty" gorm:"not null"`
-	// @gotags: gorm:"foreignKey:RoleID"
-	Role *Role `protobuf:"bytes,8,opt,name=role,proto3" json:"role,omitempty" gorm:"foreignKey:RoleID"`
+	// @gotags: gorm:"foreignKey:RoleId"
+	Role *Role `protobuf:"bytes,8,opt,name=role,proto3" json:"role,omitempty" gorm:"foreignKey:RoleId"`
 	// @gotags: gorm:"not null;default:true"
 	Active bool `protobuf:"varint,9,opt,name=active,proto3" json:"active,omitempty" gorm:"not null;default:true"`
-	// @gotags: gorm:"foreignKey:UserID"
-	Metadata      []*UserMetadata `protobuf:"bytes,10,rep,name=metadata,proto3" json:"metadata,omitempty" gorm:"foreignKey:UserID"`
+	// @gotags: gorm:"foreignKey:UserId"
+	Metadata      []*UserMetadata `protobuf:"bytes,10,rep,name=metadata,proto3" json:"metadata,omitempty" gorm:"foreignKey:UserId"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -152,12 +152,12 @@ type Role struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// @gotags: gorm:"primaryKey;not null"
 	PublicId string `protobuf:"bytes,1,opt,name=public_id,json=publicId,proto3" json:"public_id,omitempty" gorm:"primaryKey;not null"`
-	// @gotags: gorm:"not_null"
-	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not_null"`
-	// @gotags: gorm:"not null;autoCreateTime"
-	CreateTime *timestamp.Timestamp `protobuf:"bytes,3,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null;autoCreateTime"`
-	// @gotags: gorm:"not null;autoUpdateTime"
-	UpdateTime    *timestamp.Timestamp `protobuf:"bytes,4,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null;autoUpdateTime"`
+	// @gotags: gorm:"not null;uniqueIndex"
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty" gorm:"not null;uniqueIndex"`
+	// @gotags: gorm:"not null"
+	CreateTime *timestamp.Timestamp `protobuf:"bytes,3,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty" gorm:"not null"`
+	// @gotags: gorm:"not null"
+	UpdateTime    *timestamp.Timestamp `protobuf:"bytes,4,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty" gorm:"not null"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

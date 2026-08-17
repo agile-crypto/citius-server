@@ -182,7 +182,7 @@ func (s *SwapSafeDB) IsTx() bool {
 }
 
 // Now shadows [DB.Now] under the read lock. Semantics are identical; see
-// [Reader.Now].
+// [Writer.Now].
 //
 // Available options:
 //   - None.

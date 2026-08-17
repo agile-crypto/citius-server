@@ -3,6 +3,7 @@ package dbv2
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"time"
 
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
@@ -162,6 +163,7 @@ type options struct {
 	withQueryTimeout       time.Duration
 	withOplogWrapper       wrapping.Wrapper
 	withOplogKeyID         string
+	withLogger             *slog.Logger
 
 	// --- result shaping (§8.2) -----------------------------------------------
 	withWhereClause string
@@ -193,6 +195,7 @@ type options struct {
 	withTxIsolation IsolationLevel
 	withReadOnly    bool
 	withSavepoint   bool
+	withTxTimestamp time.Time
 
 	// --- routing and consistency (§8.6) --------------------------------------
 	withPrimary     bool
@@ -217,6 +220,7 @@ func getDefaultOptions() options {
 	return options{
 		withMaxIdleConns:       DefaultMaxIdleConns,
 		withSlowQueryThreshold: DefaultSlowQueryThreshold,
+		withLogger:             slog.Default(),
 		withVersionColumn:      DefaultVersionColumn,
 		withLockForUpdate:      LockNone,
 		withRetryLimit:         DefaultRetryLimit,
@@ -357,6 +361,12 @@ func WithOplogWrapper(w wrapping.Wrapper) Option {
 // under a retired key remain readable.
 func WithOplogKeyID(keyID string) Option {
 	return func(o *options) { o.withOplogKeyID = keyID }
+}
+
+// WithLogger sets the slog logger used by the DB layer. GORM's logs are
+// routed to the slog logger. Default is the default slog logger.
+func WithLogger(logger *slog.Logger) Option {
+	return func(o *options) { o.withLogger = logger }
 }
 
 // ---------------------------------------------------------------------------
@@ -598,7 +608,7 @@ func WithReadOnly() Option {
 // instead of joining the caller's.
 //
 // It is only meaningful when the receiver is already transaction-scoped
-// ([Reader.IsTx] reports true); outside a transaction it has no effect.
+// ([Writer.IsTx] reports true); outside a transaction it has no effect.
 //
 // With the option, DoTx establishes a SAVEPOINT before running the handler — this
 // is GORM's nested-transaction mechanism — releases it on success, and rolls back
@@ -616,6 +626,13 @@ func WithReadOnly() Option {
 // whenever the sub-operation is part of the same invariant.
 func WithSavepoint() Option {
 	return func(o *options) { o.withSavepoint = true }
+}
+
+// WithTxTimestamp sets the transaction's start timestamp used for computing
+// create and update times. It is used with SQLite, that does not natively support
+// computing the start time of a transaction.
+func WithTxTimestamp(ts time.Time) Option {
+	return func(o *options) { o.withTxTimestamp = ts }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,10 +741,21 @@ func WithPreMigrationHook(fn PreMigrationHook) Option {
 }
 
 // sqlIsolationLevel maps an [IsolationLevel] onto the database/sql level used to
-// begin the transaction. [IsolationReadOnlyDeferrable] has no database/sql
-// equivalent and is applied with an explicit statement instead.
+// begin the transaction.
 //
-// Not yet implemented (phase 2).
+// [IsolationReadOnlyDeferrable] maps to SERIALIZABLE, which is the level
+// PostgreSQL requires it to be combined with; the READ ONLY half comes from
+// [WithReadOnly], and the DEFERRABLE half needs an explicit SET TRANSACTION that
+// database/sql cannot express and that this layer does not yet emit.
 func (l IsolationLevel) sqlIsolationLevel() sql.IsolationLevel {
-	return sql.LevelDefault
+	switch l {
+	case IsolationReadCommitted:
+		return sql.LevelReadCommitted
+	case IsolationRepeatableRead:
+		return sql.LevelRepeatableRead
+	case IsolationSerializable, IsolationReadOnlyDeferrable:
+		return sql.LevelSerializable
+	default:
+		return sql.LevelDefault
+	}
 }

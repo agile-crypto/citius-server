@@ -64,7 +64,7 @@ func (User) TableName() string { return "users" }
 // VetForWrite implements core.VetForWriter, rejecting a User with an empty Name.
 // It is what makes the model-side validation path testable.
 func (u *User) VetForWrite(_ context.Context, _ core.WriteOp) error {
-	if u.Name == "" {
+	if u.GetName() == "" {
 		return &vetError{msg: "user: Name must not be empty"}
 	}
 	return nil
