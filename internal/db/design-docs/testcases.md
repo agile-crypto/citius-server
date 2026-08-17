@@ -173,6 +173,7 @@ structure or interacting fields.
 | 4.5.4 | `TestWithTxIsolation_StoresLevel` | Table-driven over all five levels. | P0 |
 | 4.5.5 | `TestWithReadOnly_SetsFlag` | Sets the flag. | P0 |
 | 4.5.6 | `TestWithSavepoint_SetsFlag` | Sets the flag. | P0 |
+| 4.5.7 | `TestWithTxTimestamp_SetsTime` | Sets the value. | P0 |
 
 ### 4.6 Routing options (§8.6)
 
@@ -345,7 +346,7 @@ Uses `captureLogs` and asserts on the JSON records.
 | 10.13 | `TestDB_Escape_PropagatesError` | A sentinel error from `fn` is returned and remains matchable with `errors.Is`. | P0 |
 | 10.14 | `TestDB_Escape_HandleIsUsable` | A query issued on the escaped handle returns real rows, confirming it is the live handle rather than a fresh session. | P0 |
 | 10.15 | `TestDB_IsTx_FalseOutsideTransaction` | A plain handle reports false. | P0 |
-| 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now()`. | P2 |
+| 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now().UTC()`. | P2 |
 | 10.17 | `TestNew_WithReadReplicas_RegistersResolver` **[PG]** | With replicas configured, a read is served by a replica and a write by the primary. | P5 |
 
 ---
@@ -414,6 +415,8 @@ Uses `captureLogs` and asserts on the JSON records.
 
 ### 12.1 `Create`
 
+All testcases for `Create` must run with a single value and an array of values. 
+
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
 | 12.1.1 | `TestCreate_InsertsRow` | The row exists afterwards with matching fields (asserted with raw GORM). | P0 |
@@ -430,25 +433,29 @@ Uses `captureLogs` and asserts on the JSON records.
 | 12.1.12 | `TestCreate_WithOnConflict_DoNothing` **[PG]** | A duplicate insert succeeds, reports 0 rows affected, and leaves the original row unchanged. | P1 |
 | 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` **[PG]** | A duplicate insert updates the named columns and no others. | P1 |
 | 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 |
+| 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 |
+| 12.1.16 | `TestCreate_Oplogs` **TBD** | Testsuites for creating with oplogs | P3 |
+
 
 ### 12.2 `Update`
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.2.1 | `TestUpdate_ModifiesRow` | The changed field is persisted. | P0 |
+| 12.2.1 | `TestUpdate_ModifiesRow` | The changed field is persisted (including zero-valued fields). The test must verifies that fields having a zero-value are effectively set to the zero-value. | P0 |
 | 12.2.2 | `TestUpdate_UnknownKey_NotFound` | `errors.IsNotFound`. | P0 |
 | 12.2.3 | `TestUpdate_WithFieldMasks_RestrictsColumns` | Only the masked column changes; a second modified field is left untouched. | P1 |
 | 12.2.4 | `TestUpdate_WithFieldMasks_WritesZeroValues` | A masked column set to `""`/`0`/`false` **is** written. This is the whole point of the field mask, and the case GORM gets wrong by default. | P1 |
 | 12.2.5 | `TestUpdate_WithNullPaths_SetsNull` | The named column becomes NULL. | P1 |
 | 12.2.6 | `TestUpdate_WithFieldMasksAndNullPaths_Disjoint` | Disjoint sets both apply in one statement. | P1 |
-| 12.2.7 | `TestUpdate_WithVersion_Matching` | A current version updates the row and increments the version column. | P1 |
-| 12.2.8 | `TestUpdate_WithVersion_Stale_StaleVersion` | A stale version yields `errors.IsStaleVersion` — **not** `IsNotFound` — and leaves the row untouched. The single most important write-path assertion. | P1 |
+| 12.2.7 | `TestUpdate_WithVersion_Matching` | A matching current version updates the row and increments the version column. | P1 |
+| 12.2.8 | `TestUpdate_WithVersion_Stale_StaleVersion` | A stale version yields `errors.IsStaleVersion` — **not** `IsNotFound` — and leaves the row untouched. Most important write-path assertion. | P1 |
 | 12.2.9 | `TestUpdate_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields `errors.IsStaleVersion`, not `IsNotFound`: the code is determined by whether `WithVersion` was supplied, not by why the statement affected zero rows. A single `UPDATE ... WHERE id = ? AND version = ?` cannot distinguish "no such id" from "id exists, version stale" from rows-affected alone, and the layer does not spend an extra query to do so. | P1 |
-| 12.2.10 | `TestUpdate_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. | P1 |
+| 12.2.10 | `TestUpdate_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. Define a custom model with a different version column. | P1 |
 | 12.2.11 | `TestUpdate_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 |
 | 12.2.12 | `TestUpdate_WithWhereClause_Guard` | An arbitrary guard predicate that fails leaves the row unchanged. | P1 |
 | 12.2.13 | `TestUpdate_VetForWrite_ReceivesOpUpdate` | The validator sees `core.OpUpdate`. | P2 |
 | 12.2.14 | `TestUpdate_ConcurrentVersionGuard_OneWinner` | Two goroutines read the same version and update concurrently: exactly one succeeds, the other gets `IsStaleVersion`. Run with `-race`. | P1 |
+| 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 |
 
 ### 12.3 `Delete` / `DeleteWhere`
 
@@ -525,9 +532,10 @@ Uses `captureLogs` and asserts on the JSON records.
 | 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` **[PG]** | A write inside a read-only transaction fails. | P2 |
 | 13.22 | `TestDoTx_WithTxIsolation_Applied` **[PG]** | The requested level is in effect (`SHOW transaction_isolation`) and is set before the first statement. | P2 |
 | 13.23 | `TestDoTx_Serializable_RetriesOn40001` **[PG]** | Two concurrent serializable transactions produce a 40001 that the loop retries to success. | P2 |
-| 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. | P2 |
+| 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. The test must use `time.Sleep` inside the transactions to assert correctness. | P2 |
 | 13.25 | `TestDoTx_Now_SharedByReaderAndWriter` | The handler's Reader and Writer report the same transaction time. | P2 |
-
+| 13.26 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 |
+| 13.27 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 |
 ---
 
 ## 14. `DB` advisory locks
