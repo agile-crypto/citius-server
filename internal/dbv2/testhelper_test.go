@@ -81,7 +81,7 @@ func (UserMetadata) TableName() string { return "user_metadata" }
 // VetForWrite implements core.VetForWriter, rejecting a UserMetadata with an empty Key.
 // It is what makes the model-side validation path testable.
 func (u *UserMetadata) VetForWrite(_ context.Context, _ core.WriteOp) error {
-	if u.Key == "" {
+	if u.GetKey() == "" {
 		return &vetError{msg: "user metadata: Key must not be empty"}
 	}
 	return nil
