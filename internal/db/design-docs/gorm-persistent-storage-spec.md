@@ -86,12 +86,9 @@ on; `*gorm.DB` never appears in its signatures.
 | `FindWhere(ctx, dest any, where string, args []any, opt ...Option) error` | Fetch many rows into a slice. An empty result is **not** an error. |
 | `Query(ctx, dest any, sql string, args []any, opt ...Option) error` | Parameterized raw `SELECT` scanned into `dest`. The safe escape valve that keeps `*gorm.DB` out of callers. |
 | `ScanRows(ctx, sql string, args []any, fn func(Rows) error, opt ...Option) error` | Streaming scan for result sets too large to materialize. `Rows` is a layer-owned interface (`Next`, `Scan`, `Err`), not `*sql.Rows`. |
-| `IsTx() bool` | Reports whether this handle is transaction-scoped. Lets a repository method join a caller's transaction rather than opening its own. |
-| `Now(ctx) (time.Time, error)` | The transaction's timestamp — one coherent time for every row written in a unit of work. Outside a transaction, the current statement time. |
 
-`Now(ctx)` is not a convenience: `created_at`/`updated_at` values and the oplog chain's
-timestamp input must be identical across all rows of one transaction, which per-statement
-`autoCreateTime` cannot guarantee.
+`Reader` carries only reads. `IsTx()` and `Now(ctx)` live on `Writer` (§3.2): both exist to
+serve write decisions, and a read is correct on either handle without consulting them.
 
 ### 3.2 `Writer` — the write seam and the mutation choke point
 
@@ -106,6 +103,8 @@ invariants structurally true rather than conventional.
 | `Delete(ctx, value any, opt ...Option) error` | DELETE by primary key. `ErrStaleVersion` when `WithVersion` is supplied and the compare-and-swap matched zero rows; `ErrRecordNotFound` when it matched zero rows without `WithVersion`. |
 | `DeleteWhere(ctx, model any, where string, args []any, opt ...Option) error` | Bulk DELETE. `model` supplies table resolution only; hook and validation options are not among the ones it documents as supported, so passing them is a no-op (§8). Zero rows deleted is not an error. |
 | `Exec(ctx, sql string, args []any, opt ...Option) error` | Parameterized raw DML. |
+| `IsTx() bool` | Reports whether this handle is transaction-scoped. Lets a repository method join a caller's transaction rather than opening its own. |
+| `Now(ctx) (time.Time, error)` | The transaction's timestamp — one coherent time for every row written in a unit of work. Outside a transaction, the current statement time. |
 | `DoTx(ctx, handler TxHandler, opt ...Option) error` | Retryable transactional unit of work (§6). |
 | `AdvisoryLock(ctx, key uint64, opt ...Option) (unlock func() error, err error)` | Cross-process mutual exclusion via Postgres advisory locks. Blocks until acquired or `ctx` expires. |
 | `TryAdvisoryLock(ctx, key uint64, opt ...Option) (unlock func() error, acquired bool, err error)` | Non-blocking variant. The building block for single-runner work and leader-guarded sections; leader election and fencing protocols are built **above** the layer. |
@@ -113,6 +112,14 @@ invariants structurally true rather than conventional.
 Advisory locks stay on `Writer` because their scope is the connection or transaction the handle
 represents — a session lock taken on one pooled connection and released on another is a bug the
 interface should make impossible to express.
+
+`IsTx()` and `Now(ctx)` sit on `Writer` for the same reason: both answer write questions. `IsTx`
+is consulted by `DoTx` to choose between joining and opening a transaction, and by a repository to
+decide whether it must open one before mutating. `Now(ctx)` exists so that every row written in
+one unit of work carries the same timestamp — `created_at`/`updated_at` and the oplog chain's hash
+input must be identical across the transaction, which per-statement `autoCreateTime` cannot
+guarantee. Neither is a read concern, and putting them on `Reader` would oblige every read-only
+mock to implement them.
 
 ### 3.3 `ReadWriter`
 
@@ -366,7 +373,9 @@ propagates so the outer `DoTx` can roll the whole unit of work back.
 Passing `WithSavepoint()` changes this to **nested transaction** semantics, as GORM implements
 them: a `SAVEPOINT` is established before the handler and released on success or rolled back to
 on error, leaving the outer transaction alive. This makes an inner failure recoverable by the
-caller instead of fatal to the unit of work.
+caller instead of fatal to the unit of work. In practice, this is achieved by starting a new 
+transaction within the existing transaction. GORM automatically registers a savepoint if the underlying
+driver supports it and the `gorm.Config` has `DisableNestedTransaction: false` (the default).
 
 Outside a transaction (`IsTx() == false`) both behave identically: `DoTx` opens a real
 transaction and `WithSavepoint` has no effect.
@@ -496,7 +505,7 @@ oplog_entries_<domain>
   id           text        primary key     -- prefixed ULID, "opl_…"
   domain       text        not null
   version      bigint      not null        -- ticket-allocated; unique(domain, version)
-  create_time  timestamptz not null        -- from Reader.Now(ctx); NOT db-defaulted
+  create_time  timestamptz not null        -- from Writer.Now(ctx); NOT db-defaulted
   prev_hash    bytea       not null        -- entry_hash of version-1, or genesis
   entry_hash   bytea       not null        -- see §7.5
   hash_alg     text        not null        -- e.g. "SHA-256"
@@ -514,7 +523,7 @@ oplog_metadata_<domain>
                                             -- unique(oplog_entry_id, key)
 ```
 
-`create_time` is supplied by the layer from `Reader.Now(ctx)` and is a hash input, so it must not
+`create_time` is supplied by the layer from `Writer.Now(ctx)` and is a hash input, so it must not
 be produced by a database default or a GORM `autoCreateTime` tag — the value written and the value
 hashed must be the same value. It is authenticated payload, never a sort key: **ordering is by
 `version` alone.**
@@ -684,6 +693,7 @@ example `WithOperation` together with `WithOplog`, or `WithOplog` together with 
 | `WithQueryTimeout(d)` | A default per-statement deadline (`statement_timeout`), bounding held locks and gray-failure blast radius | Always set; overridable per call |
 | `WithOplogWrapper(w)` | Supplies the AEAD envelope wrapper. **Required** for any oplog write; without it `WithOplog`/`Append` fail rather than writing plaintext | Set once at startup from the crypto subsystem |
 | `WithOplogKeyID(keyID)` | Names the wrapping key used for oplog payloads (DB-level default) | Set once at startup from deployment config |
+| `WithLogger(logger)` | Bridges the GORM's logs into the given `slog.Logger` | Set once at startup from deployment config |
 
 ### 8.2 Result shaping (reads, and `Update`/`Delete` predicates)
 
@@ -704,6 +714,7 @@ example `WithOperation` together with `WithOplog`, or `WithOplog` together with 
 | `WithOnConflict(target, action)` | `ON CONFLICT <target> DO NOTHING` or `DO UPDATE SET <cols>` ⇒ **idempotent insert** | Idempotency-key reservation, oplog/outbox dedup, creates on a natural unique key, migration seeding. Answers ambiguous commit (#3) and duplicate processing (#4) |
 | `WithLockForUpdate(mode)` | `FOR UPDATE`, `FOR UPDATE SKIP LOCKED`, `FOR UPDATE NOWAIT` | High-contention rows where optimistic retries thrash; `SKIP LOCKED` for work-queue claiming without workers queueing behind one another. When to prefer pessimistic locking is the application's contention decision |
 | `WithReturnRowsAffected(*int64)` | Exposes the rows-affected count to the caller | Required to *use* `WithVersion` and `WithOnConflict` correctly — it is how "stale CAS" and "conflict no-op" are observed |
+| `WithSkipDefaultTransaction()` | Skip the default transaction created by GORM around the write statement | For performance-sensitive single query statements |
 
 ### 8.4 Write-safety hooks
 
@@ -727,6 +738,7 @@ additive, not a replacement.
 | `WithTxIsolation(level)` | `READ COMMITTED` (default), `SERIALIZABLE` for multi-row invariants, `READ ONLY DEFERRABLE` for conflict-free reports. Applied before the first statement | Chosen per operation by the application; the layer only applies it |
 | `WithReadOnly()` | Marks the transaction read-only: rejects accidental writes and signals replica routing | Reports, list endpoints, verification passes |
 | `WithSavepoint()` | **Only meaningful when the caller is already inside a transaction.** With it, `DoTx` opens a *nested* transaction in GORM's sense — a `SAVEPOINT` before the handler, released on success, rolled back to on failure — so an inner error is recoverable and leaves the outer transaction alive. Without it, `DoTx` **joins** the outer transaction: the handler runs on the existing transaction, issues no `BEGIN`/`COMMIT`, runs no retry loop, and an inner error propagates to fail the whole unit of work. Outside a transaction the option has no effect | Repository or sub-operation calls whose failure the caller wants to absorb (an optional enrichment, a best-effort side write) rather than lose the transaction over |
+| `WithTxTimestamp(time.Time)` | Set the TX's start timestamp to use for create and update time timestamps | Create and update statement with SQLite |
 
 ### 8.6 Routing and consistency
 
@@ -861,3 +873,36 @@ Three cross-cutting acceptance conditions:
 3. `internal/db/oplog` imports nothing from `internal/db`, and no `gorm.io/*` package. Enforce it
    in CI (an import-boundary lint or a `go list -deps` assertion), because this is the constraint
    that keeps §2.1 true and it is silently easy to violate with one convenience import.
+
+---
+
+## Dev notes
+
+### 1. Transaction timestamp
+
+One design objective is that every record/row created or updated during a transaction must have the same `create_time`/`update_time` timestamps, that is defined by the time at the beginning of the transaction. When running inside a transaction in Postgres, the expression `CURRENT_TIMESTAMP` returns the timestamp at the beginning of the transaction (see `Test_TX_Default_UpdateTime_Postgres` in `dbv2/db_test.go`). However, this is not the case with SQLite, where the timestamp returned is always the result of the `NowFunc` function defined in the GORM config  (see `Test_TX_Default_UpdateTime` in `dbv2/db_test.go`).
+
+The use of `default:current_timestamp` in GORM tags is not enough, even with Postgres. If multiple records are created within the same TX, they will not have the same associated timestamp. **Thus, `create_time` and `update_time` timestamps must be handled by the application logic**. To enforce this, we follow the following rule: `create_time` and `update_time` fields are required to be `NOT NULL` with **no default value**. 
+
+The DB layer provided in the `db` package must handle `create_time` and `update_time` transparently. For any schema having a `create_time` (resp. `update_time`) field, it will be set by the layer upon creation (resp. update). Records created/updated in the same transaction must have the same timetamps. 
+
+**Implementation**
+
+When a TX starts, a new `db.DB` handle is created with the same DB connection as the caller. The `options` of the new DB handle are updated so that the transaction start time is reflected in `options.withTxTimestamp`. The transaction start time becomes a "base" option that will be applied to methods of `db.DB` (including `Create` and `Update`). The current implementation works as follows:
+- SQLIte as underlying driver: compute the timestamp using `NowFunc()` right after starting the transaction
+- Postgres as underlying driver: compute the timestamp using the SQL statement `SELECT CURRENT_TIMESTAMP` right after starting the transaction (note: other option available is to use `UPDATE users SET create_time = CURRENT_TIMESTAMP`)
+
+**NB**: Benchmarking may determine whether a single SQL statement `SELECT CURRENT_TIMESTAMP` is faster than per-query reference to `CURRENT_TIMESTAMP`
+
+---
+
+## Appendix
+
+### A.1. Explicitly not reviewed
+
+`tx.go`
+
+- `ExpBackoff` logic generation trusted. One should review that it matches the exponential backoff and jitter mentionned (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)
+
+
+

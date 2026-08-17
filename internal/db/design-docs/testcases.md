@@ -507,7 +507,7 @@ Uses `captureLogs` and asserts on the JSON records.
 | 13.3 | `TestDoTx_MultipleWritesAtomic` | A `User` and a `Role` written together both appear on commit. | P1 |
 | 13.4 | `TestDoTx_MultipleWritesRollbackTogether` | On error, neither appears. | P1 |
 | 13.5 | `TestDoTx_HandlerSeesOwnWrites` | A read inside the handler sees a row written earlier in the same transaction. | P1 |
-| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `r.IsTx()` and `w.IsTx()` both report true inside the handler. | P2 |
+| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 |
 | 13.7 | `TestDoTx_HandlePanics_RollsBack` | A panic in the handler rolls back and does not leak an open transaction; the panic propagates. | P1 |
 | 13.8 | `TestDoTx_RetriesRetryableError` | A handler failing once with a retryable error then succeeding is called exactly twice and returns nil. | P1 |
 | 13.9 | `TestDoTx_DoesNotRetryTerminalError` | A handler failing with `CodeInvalidArgument` is called exactly once. | P1 |
