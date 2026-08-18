@@ -435,6 +435,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 |
 | 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 [IMPLEMENTED] |
 | 12.1.16 | `TestCreate_Oplogs` **TBD** | Testsuites for creating with oplogs | P3 |
+| 12.1.17 | `TestCreate_WithHook_SharesTransactionTimestamp` | A `Create` carrying a write hook, issued outside any caller transaction, runs in a transaction the layer opens itself: the created row and a row the hook writes share one `create_time`, and the row's `create_time` equals its `update_time`. Guards the case where the statement takes its timestamp from the enclosing handle instead of the transaction's. | P2 [IMPLEMENTED] |
 
 
 ### 12.2 `Update`
@@ -456,6 +457,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.2.13 | `TestUpdate_VetForWrite_ReceivesOpUpdate` | The validator sees `core.OpUpdate`. | P2 |
 | 12.2.14 | `TestUpdate_ConcurrentVersionGuard_OneWinner` | Two goroutines read the same version and update concurrently: exactly one succeeds, the other gets `IsStaleVersion`. Run with `-race`. | P1 [IMPLEMENTED] |
 | 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 [IMPLEMENTED] |
+| 12.2.16 | `TestUpdate_WithHook_SharesTransactionTimestamp` | An `Update` carrying a write hook, issued outside any caller transaction, runs in a transaction the layer opens itself: the updated row's `update_time` equals the `create_time` of a row the hook writes. The `Update` counterpart of 12.1.17. | P2 [IMPLEMENTED] |
 
 ### 12.3 `Delete` / `DeleteWhere`
 

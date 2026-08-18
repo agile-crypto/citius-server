@@ -178,9 +178,9 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// the driver.
 		TranslateError: true,
 		// NOTE: Optional savepoint is not implemented. Transactions are always nested.
-		// // By default, nested transactions are disabled to avoid the overhead of savepoints cause by
-		// // default transactions on CREATE, UPDATE, and DELETE. Overriden per-call when [WithSavepoint] is used.
-		// DisableNestedTransaction: true,
+		// By default, nested transactions are disabled to avoid the overhead of savepoints cause by
+		// default transactions on CREATE, UPDATE, and DELETE. Overriden per DoTx() call when [WithSavepoint] is used.
+		DisableNestedTransaction: true,
 	})
 	if err != nil {
 		return nil, wrapErrorIfNotNil(ctx, op, err)
@@ -744,6 +744,88 @@ func (db *DB) schemaOf(value any) (*schema.Schema, error) {
 	return stmt.Schema, nil
 }
 
+// writeStmt runs a write's statement and reports the rows it affected.
+//
+// x is the handle actually executing the statement: the caller's, or the
+// transaction-scoped one [DB.runWrite] opened so that a hook could run inside a
+// transaction. Anything the statement derives from the handle — above all
+// [DB.Now], and through it the create_time and update_time columns — must come
+// from x, so that the value written belongs to the same unit of work as the
+// statement writing it. Reading it from the enclosing handle instead would stamp
+// a row with the statement clock while the hook's own rows carry the
+// transaction's, which Dev notes §1 forbids.
+//
+// tx is the GORM session x built for this statement, with the table, predicate
+// and session options of §8.2 and §8.3 already applied.
+type writeStmt func(ctx context.Context, x *DB, tx *gorm.DB) (int64, error)
+
+// writePipeline executes the write pipeline described in runWrite.
+// It corresponds to the body of the execution described in §5.
+func writePipeline(
+	ctx context.Context,
+	db *DB,
+	op errors.Op,
+	opts options,
+	value any,
+	writeOp core.WriteOp,
+	stmt writeStmt,
+	checkRowsCount func(ctx context.Context, rows int64) error,
+) error {
+	// 2 — before-write hook. The handles passed are this one, which is
+	// transaction-scoped: either the caller's transaction, or the one
+	// needsOwnTx opened around this write. Either way the hook's own reads and
+	// writes are part of the same unit of work and roll back with it.
+	if opts.withBeforeWrite != nil {
+		if err := opts.withBeforeWrite(ctx, db, db, value); err != nil {
+			return errors.Wrap(ctx, op, err)
+		}
+	}
+
+	// 3 — validation. The model's own validator is the unbypassable baseline;
+	// WithVetForWrite is additive and runs after it.
+	if !opts.withSkipVetForWrite {
+		if v, ok := value.(core.VetForWriter); ok {
+			if err := v.VetForWrite(ctx, writeOp); err != nil {
+				return errors.Wrap(ctx, op, err)
+			}
+		}
+		if opts.withVetForWrite != nil {
+			if err := opts.withVetForWrite(ctx, writeOp, value); err != nil {
+				return errors.Wrap(ctx, op, err)
+			}
+		}
+	}
+
+	// 4 — the statement.
+	rows, err := stmt(ctx, db, db.writeSession(ctx, opts))
+	if err != nil {
+		return wrapErrorIfNotNil(ctx, op, err)
+	}
+
+	// 5 — outcome.
+	if opts.withReturnRowsAffected != nil {
+		*opts.withReturnRowsAffected = rows
+	}
+	if checkRowsCount != nil {
+		if err := checkRowsCount(ctx, rows); err != nil {
+			return err
+		}
+	}
+
+	// 6 — audit recording: phase 3. validateWriteOptions has already refused
+	// the options that would reach it.
+	// TODO: implement audit recording
+
+	// 7 — after-write hook, in the same transaction, so a non-nil return
+	// rolls the write back with it.
+	if opts.withAfterWrite != nil {
+		if err := opts.withAfterWrite(ctx, db, db, value); err != nil {
+			return errors.Wrap(ctx, op, err)
+		}
+	}
+	return nil
+}
+
 // runWrite executes the write execution order of §5 around stmt.
 //
 //  1. circuit breaker      (via db.execute)
@@ -758,13 +840,16 @@ func (db *DB) schemaOf(value any) (*schema.Schema, error) {
 // the count is published, so a caller reading rows-affected sees 0 even on the
 // stale-version path — which is precisely the observation that makes the
 // distinction actionable.
+//
+// If a hook is set, the write runs in its own transaction if the caller is not already in one,
+// so the hook runs inside the write's transaction and rolls back with it. Otherwise, the write runs in the caller's transaction if any.
 func (db *DB) runWrite(
 	ctx context.Context,
 	op errors.Op,
 	opts options,
 	value any,
 	writeOp core.WriteOp,
-	stmt func(ctx context.Context, tx *gorm.DB) (int64, error),
+	stmt writeStmt,
 	checkRowsCount func(ctx context.Context, rows int64) error,
 ) error {
 	if err := validateWriteOptions(ctx, op, opts); err != nil {
@@ -774,79 +859,28 @@ func (db *DB) runWrite(
 	if err := db.checkWritable(ctx, op); err != nil {
 		return err
 	}
-
-	return db.execute(ctx, op, opts, func(ctx context.Context) error {
-		// 2 — before-write hook. The handles passed are this one, which is
-		// transaction-scoped: either the caller's transaction, or the one
-		// needsOwnTx opened around this write. Either way the hook's own reads and
-		// writes are part of the same unit of work and roll back with it.
-		if opts.withBeforeWrite != nil {
-			if err := opts.withBeforeWrite(ctx, db, db, value); err != nil {
-				return errors.Wrap(ctx, op, err)
-			}
+	var writeFn func(ctx context.Context) error
+	// Run in its own transaction if the caller is not already in one and either hook is set, so the hook runs inside the write's transaction and rolls back with it.
+	if !db.IsTx() && (opts.withBeforeWrite != nil || opts.withAfterWrite != nil) {
+		writeFn = func(ctx context.Context) error {
+			// no TX options, run with the default
+			return db.inOwnTx(ctx, op, func(txDB *DB) error {
+				return writePipeline(ctx, txDB, op, opts, value, writeOp, stmt, checkRowsCount)
+			})
 		}
-
-		// 3 — validation. The model's own validator is the unbypassable baseline;
-		// WithVetForWrite is additive and runs after it.
-		if !opts.withSkipVetForWrite {
-			if v, ok := value.(core.VetForWriter); ok {
-				if err := v.VetForWrite(ctx, writeOp); err != nil {
-					return errors.Wrap(ctx, op, err)
-				}
-			}
-			if opts.withVetForWrite != nil {
-				if err := opts.withVetForWrite(ctx, writeOp, value); err != nil {
-					return errors.Wrap(ctx, op, err)
-				}
-			}
+	} else {
+		writeFn = func(ctx context.Context) error {
+			return writePipeline(ctx, db, op, opts, value, writeOp, stmt, checkRowsCount)
 		}
-
-		// 4 — the statement.
-		rows, err := stmt(ctx, db.writeSession(ctx, opts))
-		if err != nil {
-			return wrapErrorIfNotNil(ctx, op, err)
-		}
-
-		// 5 — outcome.
-		if opts.withReturnRowsAffected != nil {
-			*opts.withReturnRowsAffected = rows
-		}
-		if checkRowsCount != nil {
-			if err := checkRowsCount(ctx, rows); err != nil {
-				return err
-			}
-		}
-
-		// 6 — audit recording: phase 3. validateWriteOptions has already refused
-		// the options that would reach it.
-		// TODO: implement audit recording
-
-		// 7 — after-write hook, in the same transaction, so a non-nil return
-		// rolls the write back with it.
-		if opts.withAfterWrite != nil {
-			if err := opts.withAfterWrite(ctx, db, db, value); err != nil {
-				return errors.Wrap(ctx, op, err)
-			}
-		}
-		return nil
-	})
-}
-
-// needsOwnTx reports whether this write must open a transaction of its own.
-//
-// §5 and §8.4 promise that a hook runs inside the write's transaction and is
-// rolled back with it. When the caller is not already in a transaction, the write must
-// open one.
-func needsOwnTx(db *DB, opts options) bool {
-	return !db.IsTx() && (opts.withBeforeWrite != nil || opts.withAfterWrite != nil)
+	}
+	return db.execute(ctx, op, opts, writeFn)
 }
 
 // inOwnTx runs fn as one transaction, handing it the transaction-scoped handle.
+// It is equivalent to [DB.DoTx] with a [DB] handle rather than a [TxHandler].
 //
-// The retry limit is pinned to zero: the layer is opening this transaction for
-// atomicity, not adopting a retry policy the caller never asked for. Retrying is
-// the caller's decision, made by wrapping the call in [DB.DoTx].
-func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error) error {
+// Options are the same as [DB.DoTx], as they are passed through.
+func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error, opt ...Option) error {
 	return db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
 		txDB, ok := w.(*DB)
 		if !ok {
@@ -854,7 +888,7 @@ func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error) e
 				"transaction handle is %T, not *DB", w)
 		}
 		return fn(txDB)
-	}, WithRetryLimit(0))
+	}, opt...)
 }
 
 // checkWritable refuses a mutation on a handle scoped to a read-only
@@ -909,9 +943,9 @@ func onConflictClause(oc OnConflict) clause.OnConflict {
 	return out
 }
 
-// updatePayload decides what [DB.Update] hands to GORM. The schema argument is the GORM schema of value, and
-// the rv argument is the reflect.Value of value which is how the layer resolves column names and reads field
-// values without the caller having to declare them.
+// updatePayload decides what [DB.Update] hands to GORM. The schema argument is the GORM schema of model to update, and
+// the rv argument is the reflect.Value of model to update which is how the layer resolves column names and reads field
+// values for the model value.
 //
 // With none of [WithFieldMasks] and [WithNullPaths] set, all non-zero fields are considered for update
 // (including zero-valued fields). When only [WithNullPaths] is set, all the fields are considered for update,
@@ -922,8 +956,11 @@ func onConflictClause(oc OnConflict) clause.OnConflict {
 // is responsible for the compare-and-swap guard in the WHERE clause. The caller is also responsible for ensuring that the
 // schema has the version column specified by [WithVersionColumn].
 //
-// If the schema has an update_time column, it will be set to the current time, or the transaction timestamp if the handle is scoped to a transaction.
-func (db *DB) updatePayload(ctx context.Context, op errors.Op, value any, sch *schema.Schema, rv reflect.Value, opts options) (map[string]any, error) {
+// The methods verifies that the schema has an update_time column (invariant: a model that can be updated must have an update_time column),
+// but does not set the payload's update_time column to the current timestamp. The caller is responsible for setting the update_time column
+// in the payload to the current timestamp. Doing so enables the payload to be set outside of a transaction (a transaction will be created
+// around the update statement if hoooks are set). The update_time value must be set within the transaction's body, if any.
+func (db *DB) updatePayload(ctx context.Context, op errors.Op, sch *schema.Schema, rv reflect.Value, opts options) (map[string]any, error) {
 	payload := make(map[string]any)
 	fieldMasks := sch.Fields
 
@@ -969,12 +1006,6 @@ func (db *DB) updatePayload(ctx context.Context, op errors.Op, value any, sch *s
 		return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
 			"schema %s cannot be updated (%s column missing)", sch.Name, updateTimeColumnName)
 	}
-	now, err := db.Now(ctx)
-	if err != nil {
-		return nil, errors.Wrap(ctx, op, err)
-	}
-	payload[updateTimeField.DBName] = now
-
 	return payload, nil
 }
 
@@ -1009,18 +1040,14 @@ func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
-	// A hook must run inside the write's transaction (§5). Open one when the
-	// caller has not, then re-enter on the transaction-scoped handle.
-	if needsOwnTx(db, opts) {
-		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Create(ctx, value, opt...) })
-	}
-
 	return db.runWrite(ctx, op, opts, value, core.OpCreate,
-		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+		func(ctx context.Context, x *DB, tx *gorm.DB) (int64, error) {
 			if oc := opts.withOnConflict; oc != nil {
 				tx = tx.Clauses(onConflictClause(*oc))
 			}
-			err := db.setCreateAndUpdateTime(ctx, value, op)
+			// x, not db: when runWrite opened a transaction for the hooks, the
+			// timestamp is that transaction's, and only x knows it.
+			err := x.setCreateAndUpdateTime(ctx, value, op)
 			if err != nil {
 				return 0, err
 			}
@@ -1106,10 +1133,6 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
-	if needsOwnTx(db, opts) {
-		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Update(ctx, value, opt...) })
-	}
-
 	rv := reflect.Indirect(reflect.ValueOf(value))
 	if rv.Kind() != reflect.Struct {
 		return errors.New(ctx, op, errors.CodeInvalidArgument,
@@ -1134,13 +1157,13 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 	}
 	// Built before the pipeline starts so that a malformed field mask is rejected
 	// without the before-write hook having already run.
-	payload, err := db.updatePayload(ctx, op, value, sch, rv, opts)
+	payload, err := db.updatePayload(ctx, op, sch, rv, opts)
 	if err != nil {
-		return err
+		return errors.Wrap(ctx, op, err)
 	}
 
 	return db.runWrite(ctx, op, opts, value, core.OpUpdate,
-		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+		func(ctx context.Context, x *DB, tx *gorm.DB) (int64, error) {
 			tx = tx.Model(value)
 			if opts.withWhereClause != "" {
 				tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
@@ -1148,6 +1171,12 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 			if opts.withVersion != nil {
 				tx = tx.Where(clause.Eq{Column: clause.Column{Name: opts.withVersionColumn}, Value: *opts.withVersion})
 			}
+			// set the update_time column, from the handle executing the statement
+			now, err := x.Now(ctx)
+			if err != nil {
+				return 0, errors.Wrap(ctx, op, err)
+			}
+			payload[updateTimeColumnName] = now
 			res := tx.Updates(payload)
 			return res.RowsAffected, res.Error
 		},
@@ -1190,10 +1219,6 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
-	if needsOwnTx(db, opts) {
-		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Delete(ctx, value, opt...) })
-	}
-
 	var versionField *schema.Field
 	if opts.withVersion != nil {
 		sch, err := db.schemaOf(value)
@@ -1207,7 +1232,7 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 	}
 
 	return db.runWrite(ctx, op, opts, value, core.OpDelete,
-		func(ctx context.Context, tx *gorm.DB) (int64, error) {
+		func(ctx context.Context, _ *DB, tx *gorm.DB) (int64, error) {
 			if opts.withWhereClause != "" {
 				tx = tx.Where(opts.withWhereClause, opts.withWhereArgs...)
 			}
@@ -1312,8 +1337,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 //
 // On a handle that is already transaction-scoped the outer transaction is joined
 // unless [WithSavepoint] is given; see that option for the full semantics.
-// Neither nested path retries: replaying only the inner body of a transaction
-// the caller owns would not replay the caller's earlier statements.
+// When [WithSavepoint] is given, the inner transaction retries with the backoff defined
+// by [WithBackoff] and the retry limit defined by [WithRetryLimit].
 //
 // Available options:
 //   - [WithRetryLimit]   — maximum retry attempts (default 3).
@@ -1338,16 +1363,10 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 		defer cancel()
 	}
 
-	if db.IsTx() {
-		if !opts.withSavepoint {
-			// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
-			// transaction's owner can roll the whole unit of work back.
-			return handler(ctx, db, db)
-		}
-		// Nest via SAVEPOINT. Still no retry loop: replaying the inner body of a
-		// transaction the caller owns would not replay the caller's earlier
-		// statements, so the decision to retry belongs to whoever opened it.
-		return db.runInTx(ctx, handler, opts)
+	if db.IsTx() && !opts.withSavepoint {
+		// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
+		// transaction's owner can roll the whole unit of work back.
+		return handler(ctx, db, db)
 	}
 
 	backoff := opts.withBackoff

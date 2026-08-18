@@ -1646,3 +1646,62 @@ func TestDoTx_RollsBackBetweenRetries(t *testing.T) {
 	require.Equal(t, 2, attempts)
 	requireUserRow(t, g, u.PublicId)
 }
+
+// 12.1.17 — a Create carrying a write hook, outside any caller transaction, runs
+// in a transaction the layer opens itself, so the created row and a row the hook
+// writes share one timestamp.
+//
+// The regression this guards is subtle: the statement can only take the
+// transaction's timestamp from the handle that executes it. Reading it from the
+// enclosing handle instead yields the statement clock, and the two rows drift
+// apart by microseconds — enough to violate Dev notes §1, and small enough that
+// only an equality assertion catches it.
+func TestCreate_WithHook_SharesTransactionTimestamp(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+	sideEffect := newRole("side-effect")
+
+	require.NoError(t, db.Create(ctx, u,
+		WithAfterWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			return w.Create(ctx, sideEffect)
+		})))
+
+	row := requireUserRow(t, g, u.PublicId)
+
+	var gotRole Role
+	require.NoError(t, g.Where("public_id = ?", sideEffect.PublicId).First(&gotRole).Error)
+
+	require.Equal(t, row.CreateTime.AsTime(), gotRole.CreateTime.AsTime(),
+		"the row and the hook's row must share the transaction timestamp")
+	require.Equal(t, row.CreateTime.AsTime(), row.UpdateTime.AsTime(),
+		"a created row's create_time and update_time must be equal")
+}
+
+// 12.2.16 — the Update counterpart of 12.1.17: update_time comes from the
+// transaction the layer opened, not from the statement clock.
+func TestUpdate_WithHook_SharesTransactionTimestamp(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	users, _ := mustCreateSampleUsersWithRoles(t, g)
+
+	u := users[0]
+	u.Email = "hooked@example.com"
+	sideEffect := newRole("side-effect-update")
+
+	require.NoError(t, db.Update(ctx, u, WithFieldMasks("email"),
+		WithAfterWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			return w.Create(ctx, sideEffect)
+		})))
+
+	row := requireUserRow(t, g, u.PublicId)
+	require.Equal(t, "hooked@example.com", row.Email)
+
+	var gotRole Role
+	require.NoError(t, g.Where("public_id = ?", sideEffect.PublicId).First(&gotRole).Error)
+
+	require.Equal(t, row.UpdateTime.AsTime(), gotRole.CreateTime.AsTime(),
+		"the updated row and the hook's row must share the transaction timestamp")
+}
