@@ -168,7 +168,27 @@ project owner during implementation, except where noted.
 
 ---
 
-## 6. Suite-wide conditions
+## 6. Renamed cases
+
+`WithSavepoint` was renamed to `WithNestedTransaction` during phase 2, together
+with a change of meaning: the option no longer describes a mechanism (a
+savepoint) but a decision (always open a transaction), and the savepoint is
+simply what GORM emits when that transaction is opened inside another. The cases
+below were renamed with it; the numbers are unchanged, so a reader following
+`testcases.md` finds them in place.
+
+| # | Was | Now |
+|---|---|---|
+| 4.5.6 | `TestWithSavepoint_SetsFlag` | `TestWithNestedTransaction_SetsFlag` |
+| 13.18 | `TestDoTx_Nested_WithSavepoint_InnerFailureIsRecoverable` | `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable` |
+| 13.19 | `TestDoTx_Nested_WithSavepoint_SuccessCommitsWithOuter` | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` |
+| 13.20 | `TestDoTx_WithSavepoint_OutsideTransaction_NoEffect` | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` |
+
+Only 4.5.6 is implemented; 13.18–13.20 remain P2 and unwritten.
+
+---
+
+## 7. Suite-wide conditions
 
 Both conditions from the phase-0 acceptance section of `testcases.md` hold:
 

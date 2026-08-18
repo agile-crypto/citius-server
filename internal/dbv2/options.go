@@ -189,13 +189,13 @@ type options struct {
 	withSkipVetForWrite bool
 
 	// --- transaction control (§8.5) ------------------------------------------
-	withRetryLimit  int
-	withBackoff     Backoff
-	withRetryable   RetryableFn
-	withTxIsolation IsolationLevel
-	withReadOnly    bool
-	withSavepoint   bool
-	withTxTimestamp time.Time
+	withRetryLimit        int
+	withBackoff           Backoff
+	withRetryable         RetryableFn
+	withTxIsolation       IsolationLevel
+	withReadOnly          bool
+	withNestedTransaction bool
+	withTxTimestamp       time.Time
 
 	// --- routing and consistency (§8.6) --------------------------------------
 	withPrimary     bool
@@ -610,28 +610,31 @@ func WithReadOnly() Option {
 	return func(o *options) { o.withReadOnly = true }
 }
 
-// WithSavepoint makes a nested [Writer.DoTx] open a real nested transaction
-// instead of joining the caller's.
+// WithNestedTransaction makes [Writer.DoTx] always open a transaction of its
+// own, instead of joining one the caller has already opened, if any. It has no
+// effect outside a transaction.
 //
-// It is only meaningful when the receiver is already transaction-scoped
-// ([Writer.IsTx] reports true); outside a transaction it has no effect.
-//
-// With the option, DoTx establishes a SAVEPOINT before running the handler — this
-// is GORM's nested-transaction mechanism — releases it on success, and rolls back
-// to it on failure. The outer transaction survives, so the caller may absorb the
-// inner error and continue.
-//
-// Without the option, DoTx joins the outer transaction: the handler runs on the
-// existing transaction, issues no BEGIN and no COMMIT, runs no retry loop
-// (replaying only the inner body of a transaction the caller owns would not
+// Without it — the default — DoTx **joins** an active transaction: the handler
+// runs on the existing transaction, issues no BEGIN and no COMMIT, runs no retry
+// loop (replaying only the inner body of a transaction the caller owns would not
 // replay the caller's earlier statements), and a handler error propagates so the
-// outer DoTx can roll the whole unit of work back.
+// outer DoTx can roll the whole unit of work back. This is what lets a repository
+// method enlist in an orchestrator's transaction rather than double-committing.
+//
+// With it, DoTx opens a new transaction unconditionally. Inside an existing one
+// that is a *nested* transaction in GORM's sense: a SAVEPOINT before the handler,
+// rolled back to on failure, leaving the outer transaction alive — so the caller
+// may absorb the inner error and carry on. Outside any transaction the option
+// changes nothing, since DoTx opens a real transaction either way.
+//
+// Only transactions opened by [Writer.DoTx] are of concern here. The savepoints
+// GORM emits around its own default per-statement transactions are unaffected.
 //
 // Use it for a sub-operation whose failure should not cost the transaction — an
-// optional enrichment, a best-effort side write. Join (the default) is correct
+// optional enrichment, a best-effort side write. Joining (the default) is correct
 // whenever the sub-operation is part of the same invariant.
-func WithSavepoint() Option {
-	return func(o *options) { o.withSavepoint = true }
+func WithNestedTransaction() Option {
+	return func(o *options) { o.withNestedTransaction = true }
 }
 
 // WithTxTimestamp sets the transaction's start timestamp used for computing

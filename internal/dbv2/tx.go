@@ -106,14 +106,15 @@ var (
 // Two shapes reach this method, and GORM's Transaction expresses both:
 //
 //   - Outside a transaction it issues BEGIN / COMMIT, applying sqlTxOptions.
-//   - Inside one, with [WithSavepoint], it establishes a SAVEPOINT before the
-//     handler and rolls back to it on error, leaving the outer transaction alive.
+//   - Inside one — reached only with [WithNestedTransaction] — it establishes a
+//     SAVEPOINT before the handler and rolls back to it on error, leaving the
+//     outer transaction alive.
 //
-// The mode is selected per call by gorm.Session's DisableNestedTransaction flag
-// rather than by the package-level gorm.Config, because §6.2 makes it a property
-// of the call: joining (the default) must issue no savepoint at all, and only
-// [WithSavepoint] asks for one. GORM's Transaction nests whenever it can, so the
-// flag is how "join" is expressed.
+// Which of the two applies is decided by [DB.DoTx], not here: DoTx joins an
+// active transaction outright unless the caller asked for a nested one, so by the
+// time runInTx is reached a transaction is always wanted. GORM's Transaction then
+// picks the right shape from the connection it finds, which is why nesting is
+// left enabled in gorm.Config (see [New]).
 //
 // Transaction also owns the rollback: on a handler error, a commit error, or a
 // panic it rolls back (or rolls back to the savepoint) before returning, and a
@@ -141,9 +142,7 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		ReadOnly: opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable,
 	}
 
-	session := db.underlying.WithContext(ctx).Session(&gorm.Session{
-		DisableNestedTransaction: !opts.withSavepoint,
-	})
+	session := db.underlying.WithContext(ctx)
 
 	err := session.Transaction(func(tx *gorm.DB) error {
 		if err := applyDeferrable(ctx, op, tx, db.dbName, opts); err != nil {

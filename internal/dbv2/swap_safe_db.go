@@ -308,7 +308,8 @@ func (s *SwapSafeDB) Exec(ctx context.Context, sql string, args []any, opt ...Op
 //   - [WithRetryable]    — replace the default retry classifier.
 //   - [WithTxIsolation]  — set the isolation level before the first statement.
 //   - [WithReadOnly]     — mark the transaction read-only.
-//   - [WithSavepoint]    — nest via SAVEPOINT instead of joining the outer tx.
+//   - [WithNestedTransaction] — always open a transaction, nesting via SAVEPOINT
+//     inside an existing one, instead of joining it.
 //   - [WithQueryTimeout] — statement deadline for the transaction's statements.
 func (s *SwapSafeDB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
 	const op errors.Op = "dbv2.(*SwapSafeDB).DoTx"

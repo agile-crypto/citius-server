@@ -287,7 +287,7 @@ type Writer interface {
 	// When the receiver is already transaction-scoped ([Writer.IsTx] is true),
 	// the default is to join the outer transaction: no BEGIN, no COMMIT, no retry
 	// loop, and a handler error propagates to fail the whole unit of work. Pass
-	// [WithSavepoint] to nest instead.
+	// [WithNestedTransaction] to open a nested transaction instead.
 	//
 	// Available options:
 	//   - [WithRetryLimit]     — maximum retry attempts (default 3).
@@ -295,7 +295,8 @@ type Writer interface {
 	//   - [WithRetryable]      — replace the default retry classifier.
 	//   - [WithTxIsolation]    — set the isolation level before the first statement.
 	//   - [WithReadOnly]       — mark the transaction read-only.
-	//   - [WithSavepoint]      — nest via SAVEPOINT instead of joining the outer tx.
+	//   - [WithNestedTransaction] — always open a transaction, nesting via
+	//     SAVEPOINT inside an existing one, instead of joining it.
 	//   - [WithQueryTimeout]   — statement deadline for the transaction's statements.
 	DoTx(ctx context.Context, handler TxHandler, opt ...Option) error
 

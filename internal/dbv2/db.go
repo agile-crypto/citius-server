@@ -177,10 +177,9 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// lets classifyDriverError produce CodeAlreadyExists without importing
 		// the driver.
 		TranslateError: true,
-		// NOTE: Optional savepoint is not implemented. Transactions are always nested.
-		// By default, nested transactions are disabled to avoid the overhead of savepoints cause by
-		// default transactions on CREATE, UPDATE, and DELETE. Overriden per DoTx() call when [WithSavepoint] is used.
-		DisableNestedTransaction: true,
+
+		// DisableNestedTransaction is deliberately left at its default (false).
+		// Once enabled, it cannot be re-enabled per call: gorm.Session only ever ORs it to true.
 	})
 	if err != nil {
 		return nil, wrapErrorIfNotNil(ctx, op, err)
@@ -1336,9 +1335,10 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 // errors.Is, and a cancelled context ends the loop rather than being swallowed.
 //
 // On a handle that is already transaction-scoped the outer transaction is joined
-// unless [WithSavepoint] is given; see that option for the full semantics.
-// When [WithSavepoint] is given, the inner transaction retries with the backoff defined
-// by [WithBackoff] and the retry limit defined by [WithRetryLimit].
+// unless [WithNestedTransaction] is given; see that option for the full
+// semantics. With it, a nested transaction is opened — a SAVEPOINT, in GORM's
+// terms — and it retries under the backoff of [WithBackoff] and the limit of
+// [WithRetryLimit], each attempt starting from the savepoint.
 //
 // Available options:
 //   - [WithRetryLimit]   — maximum retry attempts (default 3).
@@ -1347,7 +1347,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 //   - [WithTxIsolation]  — set the isolation level before the first statement.
 //   - [WithReadOnly]     — mark the transaction read-only; a write attempted on
 //     the handler's handle is rejected with CodeInvalidArgument.
-//   - [WithSavepoint]    — nest via SAVEPOINT instead of joining the outer tx.
+//   - [WithNestedTransaction] — always open a transaction, nesting via SAVEPOINT
+//     inside an existing one, instead of joining it.
 //   - [WithQueryTimeout] — statement deadline for the transaction's statements.
 func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
 	const op errors.Op = "dbv2.(DB).DoTx"
@@ -1363,7 +1364,7 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 		defer cancel()
 	}
 
-	if db.IsTx() && !opts.withSavepoint {
+	if db.IsTx() && !opts.withNestedTransaction {
 		// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
 		// transaction's owner can roll the whole unit of work back.
 		return handler(ctx, db, db)

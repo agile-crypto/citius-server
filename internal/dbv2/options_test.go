@@ -463,9 +463,9 @@ func TestWithReadOnly_SetsFlag(t *testing.T) {
 }
 
 // 4.5.6
-func TestWithSavepoint_SetsFlag(t *testing.T) {
-	require.False(t, getOpts().withSavepoint)
-	require.True(t, getOpts(WithSavepoint()).withSavepoint)
+func TestWithNestedTransaction_SetsFlag(t *testing.T) {
+	require.False(t, getOpts().withNestedTransaction)
+	require.True(t, getOpts(WithNestedTransaction()).withNestedTransaction)
 }
 
 // 4.5.7

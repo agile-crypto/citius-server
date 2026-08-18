@@ -172,7 +172,7 @@ structure or interacting fields.
 | 4.5.3 | `TestWithRetryable_StoresClassifier` | Stored classifier is the one used by `isRetryable`. | P0 [IMPLEMENTED] |
 | 4.5.4 | `TestWithTxIsolation_StoresLevel` | Table-driven over all five levels. | P0 [IMPLEMENTED] |
 | 4.5.5 | `TestWithReadOnly_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
-| 4.5.6 | `TestWithSavepoint_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
+| 4.5.6 | `TestWithNestedTransaction_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
 | 4.5.7 | `TestWithTxTimestamp_SetsTime` | Sets the value. | P0 [IMPLEMENTED] |
 
 ### 4.6 Routing options (§8.6)
@@ -528,9 +528,9 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.15 | `TestDoTx_RollsBackBetweenRetries` | A row written during a failed attempt is not visible to the next attempt — each retry starts from a clean transaction. | P1 [IMPLEMENTED] |
 | 13.16 | `TestDoTx_Nested_JoinsOuterByDefault` | An inner `DoTx` on a tx-scoped handle issues no BEGIN/COMMIT: an inner error rolls the whole outer unit of work back. | P2 |
 | 13.17 | `TestDoTx_Nested_JoinDoesNotRetry` | A joined inner `DoTx` never retries, even with a retryable error and a generous retry limit. | P2 |
-| 13.18 | `TestDoTx_Nested_WithSavepoint_InnerFailureIsRecoverable` | With `WithSavepoint`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 |
-| 13.19 | `TestDoTx_Nested_WithSavepoint_SuccessCommitsWithOuter` | A successful savepoint's writes are visible after the outer commit, and vanish if the outer rolls back. | P2 |
-| 13.20 | `TestDoTx_WithSavepoint_OutsideTransaction_NoEffect` | On a non-tx handle the option changes nothing: a normal transaction is opened. | P2 |
+| 13.18 | `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable` | With `WithNestedTransaction`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 |
+| 13.19 | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` | A successful nested transaction's writes are visible after the outer commit, and vanish if the outer rolls back. | P2 |
+| 13.20 | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` | On a non-tx handle the option changes nothing: a normal transaction is opened. | P2 |
 | 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` **[PG]** | A write inside a read-only transaction fails. | P2 |
 | 13.22 | `TestDoTx_WithTxIsolation_Applied` **[PG]** | The requested level is in effect (`SHOW transaction_isolation`) and is set before the first statement. | P2 |
 | 13.23 | `TestDoTx_Serializable_RetriesOn40001` **[PG]** | Two concurrent serializable transactions produce a 40001 that the loop retries to success. | P2 |

@@ -61,7 +61,7 @@
 //	         slog logger, error translation, default retry classifier
 //	phase 1  WithVersion, WithOnConflict, WithFieldMasks/WithNullPaths,
 //	         WithReturnRowsAffected, DoTx retry loop
-//	phase 2  IsTx, join-vs-savepoint, WithTxIsolation, WithReadOnly, Now,
+//	phase 2  IsTx, join-vs-WithNestedTransaction, WithTxIsolation, WithReadOnly, Now,
 //	         write hooks
 //	phase 3  oplog: Ticketer, Oplog, audit options
 //	phase 4  Migrator, advisory-lock single runner, seeding

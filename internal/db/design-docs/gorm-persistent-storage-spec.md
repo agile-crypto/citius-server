@@ -51,7 +51,7 @@ internal/
 │   ├── swap_safe_db.go      SwapSafeDB, Swap(), read-locked delegations
 │   ├── options.go           Option, options, all WithXxx constructors
 │   ├── errors.go            typed error vocabulary, driver translation, retry classification
-│   ├── tx.go                Backoff, ConstBackoff, ExpBackoff, tx/savepoint plumbing
+│   ├── tx.go                Backoff, ConstBackoff, ExpBackoff, tx/nesting plumbing
 │   ├── lock.go              advisory locks
 │   ├── routing.go           replica routing, primary pinning, LSN wait
 │   ├── ticket.go            Ticket, Ticketer interface and implementation (§7.3)
@@ -362,7 +362,9 @@ for {
   reachable via `errors.Is`.
 - Cancellation is never swallowed: `ctx` expiry between attempts ends the loop.
 
-### 6.2 Nesting, joining, and savepoints
+### 6.2 Joining and nested transactions
+
+Only transactions opened by `DoTx` are of concern here.
 
 When `DoTx` is called on a handle for which `IsTx()` is true, the default behaviour is to **join
 the outer transaction**: the handler runs against the existing transaction, no `BEGIN` is issued,
@@ -370,15 +372,22 @@ no `COMMIT` is issued, and no retry loop is entered (retrying the inner body of 
 caller owns is unsound — the caller's earlier statements would not be replayed). A handler error
 propagates so the outer `DoTx` can roll the whole unit of work back.
 
-Passing `WithSavepoint()` changes this to **nested transaction** semantics, as GORM implements
-them: a `SAVEPOINT` is established before the handler and released on success or rolled back to
-on error, leaving the outer transaction alive. This makes an inner failure recoverable by the
-caller instead of fatal to the unit of work. In practice, this is achieved by starting a new 
-transaction within the existing transaction. GORM automatically registers a savepoint if the underlying
-driver supports it and the `gorm.Config` has `DisableNestedTransaction: false` (the default).
+Passing `WithNestedTransaction()` changes this to **always open a transaction**. Inside an
+existing one that is a *nested* transaction in GORM's sense: a `SAVEPOINT` is established before
+the handler and rolled back to on error, leaving the outer transaction alive. This makes an inner
+failure recoverable by the caller instead of fatal to the unit of work, and the inner attempt may
+therefore be retried under `WithRetryLimit`/`WithBackoff`, each attempt resuming from the
+savepoint.
+
+Nesting is left enabled in `gorm.Config` (`DisableNestedTransaction: false`, the default) at all
+times, because that is what lets GORM emit the `SAVEPOINT`. The flag must not be set: `gorm.Session`
+can only ever turn it *on*, never off, so a per-call override is impossible and a global `true`
+would silently degrade `WithNestedTransaction` into a plain join — the inner writes surviving a
+failed inner block. Whether a nested transaction is opened at all is decided by `DoTx`, not by the
+GORM configuration.
 
 Outside a transaction (`IsTx() == false`) both behave identically: `DoTx` opens a real
-transaction and `WithSavepoint` has no effect.
+transaction and `WithNestedTransaction` has no effect.
 
 This is what makes the layering in [`README.md`](./README.md) realizable — an orchestrator owns
 the transaction and retry boundary, and repository methods enlist in it rather than
@@ -737,7 +746,7 @@ additive, not a replacement.
 | `WithRetryable(func(error) bool)` | **Caller-supplied** retry classifier, replacing the default | When a domain-specific error should be retried by the loop, or when a default-retryable error must not be |
 | `WithTxIsolation(level)` | `READ COMMITTED` (default), `SERIALIZABLE` for multi-row invariants, `READ ONLY DEFERRABLE` for conflict-free reports. Applied before the first statement | Chosen per operation by the application; the layer only applies it |
 | `WithReadOnly()` | Marks the transaction read-only: rejects accidental writes and signals replica routing | Reports, list endpoints, verification passes |
-| `WithSavepoint()` | **Only meaningful when the caller is already inside a transaction.** With it, `DoTx` opens a *nested* transaction in GORM's sense — a `SAVEPOINT` before the handler, released on success, rolled back to on failure — so an inner error is recoverable and leaves the outer transaction alive. Without it, `DoTx` **joins** the outer transaction: the handler runs on the existing transaction, issues no `BEGIN`/`COMMIT`, runs no retry loop, and an inner error propagates to fail the whole unit of work. Outside a transaction the option has no effect | Repository or sub-operation calls whose failure the caller wants to absorb (an optional enrichment, a best-effort side write) rather than lose the transaction over |
+| `WithNestedTransaction()` | Makes `DoTx` **always open a transaction**. Inside one the caller already opened, that is a *nested* transaction in GORM's sense — a `SAVEPOINT` before the handler, rolled back to on failure — so an inner error is recoverable and leaves the outer transaction alive. Without it, `DoTx` **joins** the outer transaction: the handler runs on the existing transaction, issues no `BEGIN`/`COMMIT`, runs no retry loop, and an inner error propagates to fail the whole unit of work. Outside a transaction the option has no effect, since `DoTx` opens one either way | Repository or sub-operation calls whose failure the caller wants to absorb (an optional enrichment, a best-effort side write) rather than lose the transaction over |
 | `WithTxTimestamp(time.Time)` | Set the TX's start timestamp to use for create and update time timestamps | Create and update statement with SQLite |
 
 ### 8.6 Routing and consistency
@@ -858,7 +867,7 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 |---|---|---|
 | **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
-| **2 — Transaction integrity** | `IsTx`, join-vs-`WithSavepoint` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
+| **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
 | **3a — Audit structure** | Leaf `internal/db/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
 | **3b — Audit persistence** | In `internal/db`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
 | **4 — Schema and bootstrap** | `Migrator` with advisory-lock single-runner, dirty-state reporting, `WithPreMigrationHook`, per-domain oplog table creation and idempotent ticket seeding | Ticket seeding depends on `WithOnConflict` and the advisory lock; runtime ticketing depends on seeding |
