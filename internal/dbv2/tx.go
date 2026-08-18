@@ -3,11 +3,11 @@ package dbv2
 import (
 	"context"
 	"database/sql"
-	stderr "errors"
 	"math/rand/v2"
 	"time"
 
 	"github.com/agile-crypto/citius-server/internal/errors"
+	"gorm.io/gorm"
 )
 
 // Backoff computes the delay between [Writer.DoTx] retry attempts.
@@ -98,85 +98,165 @@ var (
 	_ Backoff = ExpBackoff{}
 )
 
-// runInTx opens a transaction, builds a transaction-scoped *DB with [newDB],
-// passes it to handler as both Reader and Writer, and commits or rolls back on
-// the handler's return.
+// runInTx runs handler as one transaction attempt, builds a transaction-scoped
+// *DB with [newDB], and passes it to handler as both Reader and Writer.
 //
 // It performs exactly one attempt; the retry loop belongs to [DB.DoTx].
+//
+// Two shapes reach this method, and GORM's Transaction expresses both:
+//
+//   - Outside a transaction it issues BEGIN / COMMIT, applying sqlTxOptions.
+//   - Inside one, with [WithSavepoint], it establishes a SAVEPOINT before the
+//     handler and rolls back to it on error, leaving the outer transaction alive.
+//
+// The mode is selected per call by gorm.Session's DisableNestedTransaction flag
+// rather than by the package-level gorm.Config, because §6.2 makes it a property
+// of the call: joining (the default) must issue no savepoint at all, and only
+// [WithSavepoint] asks for one. GORM's Transaction nests whenever it can, so the
+// flag is how "join" is expressed.
+//
+// Transaction also owns the rollback: on a handler error, a commit error, or a
+// panic it rolls back (or rolls back to the savepoint) before returning, and a
+// panic continues to propagate afterwards. The one thing it does not surface is a
+// failure of the rollback *itself*, which leaves the connection in an unknown
+// state; that is logged here, since it would otherwise be invisible.
 //
 // The transaction-scoped handle inherits the *construction* options, not the
 // per-call ones: a retry limit or a backoff curve chosen for this unit of work
 // says nothing about the individual statements inside it, and leaking them into
 // every statement would make the handler's behaviour depend on how its caller
-// configured the transaction.
+// configured the transaction. [WithReadOnly] is the exception — it is a property
+// of the transaction itself, and every statement inside must honour it.
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
 	const op errors.Op = "dbv2.(DB).runInTx"
 
-	sqlTxOpts := &sql.TxOptions{
-		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
-		ReadOnly:  opts.withReadOnly,
-	}
-
-	tx := db.underlying.WithContext(ctx).Begin(sqlTxOpts)
-	if tx.Error != nil {
-		return wrapErrorIfNotNil(ctx, op, tx.Error)
-	}
-	// enforce rollback if the transaction panics
-	defer func() {
-		if r := recover(); r != nil {
-			_ = tx.Rollback().Error
-			panic(r)
-		}
-	}()
-	rollbackFromErr := func(srcErr error) error {
-		err := errors.Wrap(ctx, op, srcErr)
-		if rbErr := tx.Rollback().Error; rbErr != nil {
-			return stderr.Join(err, wrapErrorIfNotNil(ctx, op, rbErr))
-		}
+	if err := db.checkTxOptionsSupport(ctx, op, opts); err != nil {
 		return err
 	}
-	txTimestamp, err := db.computeTxTimestamp(ctx, opts)
+
+	sqlTxOpts := &sql.TxOptions{
+		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
+		// READ ONLY DEFERRABLE is read-only by definition; the caller does not
+		// have to say so twice.
+		ReadOnly: opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable,
+	}
+
+	session := db.underlying.WithContext(ctx).Session(&gorm.Session{
+		DisableNestedTransaction: !opts.withSavepoint,
+	})
+
+	err := session.Transaction(func(tx *gorm.DB) error {
+		if err := applyDeferrable(ctx, op, tx, db.dbName, opts); err != nil {
+			return err
+		}
+
+		txTimestamp, err := computeTxTimestamp(ctx, tx, db.dbName)
+		if err != nil {
+			return err
+		}
+
+		txOpt := []Option{WithTxTimestamp(txTimestamp)}
+		if sqlTxOpts.ReadOnly {
+			txOpt = append(txOpt, WithReadOnly())
+		}
+		txDB := newDB(tx, db.dbName, getOptsFrom(db.opts, txOpt...))
+
+		return handler(ctx, txDB, txDB)
+	}, sqlTxOpts)
+
 	if err != nil {
-		return rollbackFromErr(err)
-	}
-	txOpts := getOptsFrom(db.opts, WithTxTimestamp(txTimestamp))
-	txDB := newDB(tx, db.dbName, txOpts)
-
-	if err := handler(ctx, txDB, txDB); err != nil {
-		return rollbackFromErr(err)
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		return rollbackFromErr(err)
+		db.logRollbackFailure(ctx, session)
+		return wrapErrorIfNotNil(ctx, op, err)
 	}
 	return nil
 }
 
-func (db *DB) computeTxTimestamp(ctx context.Context, opts options) (time.Time, error) {
-	const op errors.Op = "dbv2.(DB).computeTxTimestamp"
-	if !opts.withTxTimestamp.IsZero() && !db.IsTx() {
-		return time.Time{}, errors.New(ctx, op, errors.CodeInvalidArgument,
-			"transaction's start timestamp cannot be set outside a transaction")
+// logRollbackFailure reports a rollback that itself failed.
+//
+// GORM's Transaction discards the result of Rollback and RollbackTo, so a failed
+// rollback would otherwise be silent — and a failed rollback is precisely the
+// event that leaves the connection in an indeterminate state. The error is
+// recorded on the session, which is the only place it survives.
+func (db *DB) logRollbackFailure(ctx context.Context, session *gorm.DB) {
+	if session.Error == nil {
+		return
 	}
-	if db.IsTx() && opts.withTxTimestamp.IsZero() {
-		return time.Time{}, errors.New(ctx, op, errors.CodeInvalidArgument,
-			"transaction in progress but start timestamp is missing")
-	}
-	if db.IsTx() {
-		return opts.withTxTimestamp, nil
-	}
+	db.opts.withLogger.ErrorContext(ctx, LogMsgRollbackFailed,
+		logAttrError, session.Error.Error())
+}
+
+// checkTxOptionsSupport refuses transaction options the active dialect cannot
+// honour, rather than letting them be accepted and ignored.
+//
+// SQLite is the case that matters: its driver accepts every sql.IsolationLevel
+// and every ReadOnly setting without complaint while implementing only its own
+// serializable behaviour, so a silently-dropped level would leave a caller
+// believing a guarantee was in force. §1 requires such a capability gap to fail
+// at call time.
+//
+// [WithReadOnly] is deliberately absent here: the layer enforces it itself
+// (see [DB.checkWritable]), so it is honoured on every dialect.
+func (db *DB) checkTxOptionsSupport(ctx context.Context, op errors.Op, opts options) error {
 	switch db.dbName {
+	case DBNamePostgres:
+		return nil
 	case DBNameSQLite:
-		return db.underlying.NowFunc(), nil
+		switch opts.withTxIsolation {
+		// SQLite serializes writers with a database-level lock, so these two are
+		// the levels it genuinely provides.
+		case IsolationDefault, IsolationSerializable:
+			return nil
+		default:
+			return errors.New(ctx, op, errors.CodeNotImplemented,
+				"isolation level %d is not supported by dialect %q",
+				opts.withTxIsolation, db.dbName)
+		}
+	default:
+		return errors.New(ctx, op, errors.CodeInternal,
+			"unsupported database name: %q", db.dbName)
+	}
+}
+
+// applyDeferrable emits SET TRANSACTION for [IsolationReadOnlyDeferrable].
+//
+// database/sql cannot express DEFERRABLE: sql.TxOptions carries an isolation
+// level and a read-only flag and nothing else. PostgreSQL accepts the missing
+// half as a statement, which must precede every query of the transaction — which
+// is exactly where this runs.
+func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dbName DBName, opts options) error {
+	if opts.withTxIsolation != IsolationReadOnlyDeferrable || dbName != DBNamePostgres {
+		return nil
+	}
+	res := tx.Exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
+	return wrapErrorIfNotNil(ctx, op, res.Error)
+}
+
+// computeTxTimestamp returns the instant every row written in this transaction
+// carries as its create and update time (Dev notes §1).
+//
+// It runs on the transaction's own handle, which is what makes the PostgreSQL
+// branch meaningful: CURRENT_TIMESTAMP returns the transaction's start time
+// inside a transaction and the statement time outside one, so asking a different
+// pooled connection would return neither.
+//
+// SQLite has no transaction-start clock at all — CURRENT_TIMESTAMP there is the
+// statement time — so the layer supplies one from NowFunc, taken once per
+// transaction.
+func computeTxTimestamp(ctx context.Context, tx *gorm.DB, dbName DBName) (time.Time, error) {
+	const op errors.Op = "dbv2.computeTxTimestamp"
+
+	switch dbName {
+	case DBNameSQLite:
+		return tx.NowFunc(), nil
 	case DBNamePostgres:
 		var now time.Time
-		tx := db.underlying.WithContext(ctx).Raw("SELECT CURRENT_TIMESTAMP").Scan(&now)
-		if tx.Error != nil {
-			return time.Time{}, wrapErrorIfNotNil(ctx, op, tx.Error)
+		res := tx.WithContext(ctx).Raw("SELECT CURRENT_TIMESTAMP").Scan(&now)
+		if res.Error != nil {
+			return time.Time{}, wrapErrorIfNotNil(ctx, op, res.Error)
 		}
 		return now, nil
 	default:
 		return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
-			"unsupported database name: %q", db.dbName)
+			"unsupported database name: %q", dbName)
 	}
 }

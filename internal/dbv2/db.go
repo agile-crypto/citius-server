@@ -771,16 +771,16 @@ func (db *DB) runWrite(
 		return err
 	}
 
+	if err := db.checkWritable(ctx, op); err != nil {
+		return err
+	}
+
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
-		// 2 — before-write hook. The handles passed are this one, which inside a
-		// transaction is the transaction-scoped handle, so the hook's own reads
-		// and writes are part of the same unit of work.
-		// TODO: check transaction in progress for before/after hooks, and reject if not.
+		// 2 — before-write hook. The handles passed are this one, which is
+		// transaction-scoped: either the caller's transaction, or the one
+		// needsOwnTx opened around this write. Either way the hook's own reads and
+		// writes are part of the same unit of work and roll back with it.
 		if opts.withBeforeWrite != nil {
-			if !db.IsTx() {
-				return errors.New(ctx, op, errors.CodeInvalidArgument,
-					"WithBeforeWrite hooks requires a transaction-scoped handle, but this DB is not in a transaction")
-			}
 			if err := opts.withBeforeWrite(ctx, db, db, value); err != nil {
 				return errors.Wrap(ctx, op, err)
 			}
@@ -824,16 +824,57 @@ func (db *DB) runWrite(
 		// 7 — after-write hook, in the same transaction, so a non-nil return
 		// rolls the write back with it.
 		if opts.withAfterWrite != nil {
-			if !db.IsTx() {
-				return errors.New(ctx, op, errors.CodeInvalidArgument,
-					"WithBeforeWrite hooks requires a transaction-scoped handle, but this DB is not in a transaction")
-			}
 			if err := opts.withAfterWrite(ctx, db, db, value); err != nil {
 				return errors.Wrap(ctx, op, err)
 			}
 		}
 		return nil
 	})
+}
+
+// needsOwnTx reports whether this write must open a transaction of its own.
+//
+// §5 and §8.4 promise that a hook runs inside the write's transaction and is
+// rolled back with it. When the caller is not already in a transaction, the write must
+// open one.
+func needsOwnTx(db *DB, opts options) bool {
+	return !db.IsTx() && (opts.withBeforeWrite != nil || opts.withAfterWrite != nil)
+}
+
+// inOwnTx runs fn as one transaction, handing it the transaction-scoped handle.
+//
+// The retry limit is pinned to zero: the layer is opening this transaction for
+// atomicity, not adopting a retry policy the caller never asked for. Retrying is
+// the caller's decision, made by wrapping the call in [DB.DoTx].
+func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error) error {
+	return db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		txDB, ok := w.(*DB)
+		if !ok {
+			return errors.New(ctx, op, errors.CodeInternal,
+				"transaction handle is %T, not *DB", w)
+		}
+		return fn(txDB)
+	}, WithRetryLimit(0))
+}
+
+// checkWritable refuses a mutation on a handle scoped to a read-only
+// transaction.
+//
+// The check is on the handle's own options, not on the resolved per-call set: it
+// asks "was the transaction I belong to opened read-only", which only [DB.DoTx]
+// can have decided. Passing [WithReadOnly] to a write directly remains the no-op
+// §8 makes it.
+//
+// PostgreSQL enforces this server-side as well, since the flag reaches BEGIN.
+// SQLite does not — its driver accepts a read-only transaction and then executes
+// writes in it — so the guarantee is the layer's on every dialect rather than the
+// driver's on one.
+func (db *DB) checkWritable(ctx context.Context, op errors.Op) error {
+	if !db.opts.withReadOnly {
+		return nil
+	}
+	return errors.New(ctx, op, errors.CodeInvalidArgument,
+		"transaction is read-only: cannot write")
 }
 
 // zeroRowsError chooses between the two meanings of "the statement changed
@@ -968,6 +1009,12 @@ func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
+	// A hook must run inside the write's transaction (§5). Open one when the
+	// caller has not, then re-enter on the transaction-scoped handle.
+	if needsOwnTx(db, opts) {
+		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Create(ctx, value, opt...) })
+	}
+
 	return db.runWrite(ctx, op, opts, value, core.OpCreate,
 		func(ctx context.Context, tx *gorm.DB) (int64, error) {
 			if oc := opts.withOnConflict; oc != nil {
@@ -1059,6 +1106,10 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
+	if needsOwnTx(db, opts) {
+		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Update(ctx, value, opt...) })
+	}
+
 	rv := reflect.Indirect(reflect.ValueOf(value))
 	if rv.Kind() != reflect.Struct {
 		return errors.New(ctx, op, errors.CodeInvalidArgument,
@@ -1139,6 +1190,10 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 	}
 	opts := getOptsFrom(db.opts, opt...)
 
+	if needsOwnTx(db, opts) {
+		return db.inOwnTx(ctx, op, func(w *DB) error { return w.Delete(ctx, value, opt...) })
+	}
+
 	var versionField *schema.Field
 	if opts.withVersion != nil {
 		sch, err := db.schemaOf(value)
@@ -1202,6 +1257,9 @@ func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []a
 	if err := validateWriteOptions(ctx, op, opts); err != nil {
 		return err
 	}
+	if err := db.checkWritable(ctx, op); err != nil {
+		return err
+	}
 
 	// Deliberately not routed through runWrite: DeleteWhere is hook-free and
 	// vet-free because there is no single model instance to hand them.
@@ -1226,6 +1284,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 	const op errors.Op = "dbv2.(DB).Exec"
 
 	if err := requireStatement(ctx, op, sql); err != nil {
+		return err
+	}
+	if err := db.checkWritable(ctx, op); err != nil {
 		return err
 	}
 	opts := getOptsFrom(db.opts, opt...)
@@ -1259,7 +1320,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 //   - [WithBackoff]      — delay curve between attempts.
 //   - [WithRetryable]    — replace the default retry classifier.
 //   - [WithTxIsolation]  — set the isolation level before the first statement.
-//   - [WithReadOnly]     — mark the transaction read-only (NOT_IMPLEMENTED).
+//   - [WithReadOnly]     — mark the transaction read-only; a write attempted on
+//     the handler's handle is rejected with CodeInvalidArgument.
 //   - [WithSavepoint]    — nest via SAVEPOINT instead of joining the outer tx.
 //   - [WithQueryTimeout] — statement deadline for the transaction's statements.
 func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
@@ -1276,10 +1338,16 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 		defer cancel()
 	}
 
-	if db.IsTx() && !opts.withSavepoint {
-		// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
-		// transaction's owner can roll the whole unit of work back.
-		return handler(ctx, db, db)
+	if db.IsTx() {
+		if !opts.withSavepoint {
+			// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler error propagates so the
+			// transaction's owner can roll the whole unit of work back.
+			return handler(ctx, db, db)
+		}
+		// Nest via SAVEPOINT. Still no retry loop: replaying the inner body of a
+		// transaction the caller owns would not replay the caller's earlier
+		// statements, so the decision to retry belongs to whoever opened it.
+		return db.runInTx(ctx, handler, opts)
 	}
 
 	backoff := opts.withBackoff
@@ -1293,7 +1361,7 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 			return nil
 		}
 		if !isRetryable(opts, err) {
-			return err
+			return errors.Wrap(ctx, op, err)
 		}
 		if attempt >= opts.withRetryLimit {
 			return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnavailable),

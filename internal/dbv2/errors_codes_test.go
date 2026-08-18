@@ -9,6 +9,7 @@ package dbv2
 // meanings being distinct.
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -52,12 +53,12 @@ var allCodes = []struct {
 
 // errWith builds an *errors.Error carrying code, the shape every predicate reads.
 func errWith(code errors.Code) error {
-	return errors.New(nil, "dbv2.test", code, "test error")
+	return errors.New(context.TODO(), "dbv2.test", code, "test error")
 }
 
 // wrapTwice wraps err twice, mimicking the Op chain a real call stack produces.
 func wrapTwice(err error) error {
-	return errors.Wrap(nil, "dbv2.test.outer", errors.Wrap(nil, "dbv2.test.inner", err))
+	return errors.Wrap(context.TODO(), "dbv2.test.outer", errors.Wrap(context.TODO(), "dbv2.test.inner", err))
 }
 
 // 2.1 — no two Code constants share a value, and the storage codes occupy 17–23.

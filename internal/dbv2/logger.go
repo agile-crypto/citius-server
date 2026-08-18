@@ -23,6 +23,12 @@ const (
 
 	// LogMsgQuery is logged at Debug for a successful statement.
 	LogMsgQuery = "query"
+
+	// LogMsgRollbackFailed is logged at Error when a transaction rollback itself
+	// fails, which leaves the connection in an indeterminate state. GORM's
+	// Transaction discards that error, so this log line is the only place it
+	// surfaces.
+	LogMsgRollbackFailed = "transaction rollback failed"
 )
 
 // Attribute keys used by [gormLogger]. Constants for the same reason as the
