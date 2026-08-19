@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/agile-crypto/citius-server/internal/errors"
+	"github.com/stretchr/testify/require"
 )
 
 const testOp errors.Op = "errors_test.(suite).method"
@@ -97,5 +98,24 @@ func TestUnwrap_returnsWrappedError(t *testing.T) {
 	outer := errors.Wrap(context.Background(), testOp, inner)
 	if !stderrors.Is(outer, inner) {
 		t.Error("errors.Is should find inner cause via Unwrap chain")
+	}
+}
+
+func Test_IsError_FindsCodeInWrappedChain(t *testing.T) {
+	tc := []struct {
+		name string
+		code errors.Code
+		isFn func(error) bool
+	}{
+		{"key not found", errors.CodeKeyNotFound, errors.IsKeyNotFound},
+		{"policy violation", errors.CodePolicyViolation, errors.IsPolicyViolation},
+		{"already exists", errors.CodeAlreadyExists, errors.IsAlreadyExists},
+	}
+	for _, c := range tc {
+		t.Run(c.name, func(t *testing.T) {
+			err := errors.New(context.Background(), testOp, c.code, "test")
+			wrapped := errors.Wrap(context.Background(), testOp, err, errors.WithCode(errors.CodeInternal))
+			require.True(t, c.isFn(wrapped), "error with code %v must be found in the wrapped chain", c.code)
+		})
 	}
 }

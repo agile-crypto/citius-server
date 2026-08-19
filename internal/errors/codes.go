@@ -167,5 +167,8 @@ func hasCode(err error, codes ...Code) bool {
 			return true
 		}
 	}
+	if e.Wrapped != nil {
+		return hasCode(e.Wrapped, codes...)
+	}
 	return false
 }
