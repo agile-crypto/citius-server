@@ -329,9 +329,27 @@ the audited unit of work. Passing `WithOplog` together with either is `ErrInvali
 
 Both hooks receive `ctx` and the transaction-scoped `Reader`/`Writer`. This is the change that
 makes them useful: v1's `func(any) error` signature could not perform a transactional write, so
-the transactional-outbox and in-tx-audit use cases the hooks exist for were unreachable. The
-layer guarantees the hook runs inside the write's transaction and is rolled back with it; it
-knows nothing about what the hook does.
+the transactional-outbox and in-tx-audit use cases the hooks exist for were unreachable.
+
+**Hook contract.** Three rules govern hooks, and a caller must plan for all three.
+
+1. **Atomicity, bounded by the database.** The hooks run in the *same transaction* as the write,
+   which the layer opens for the purpose: the write succeeds only if both hooks succeed, and any
+   failure rolls the whole thing back. What rolls back is what the database holds. A mutation a
+   hook performs **outside** the database — a published message, a metric, an HTTP call, an
+   in-memory queue — is *not* reverted, and undoing it is the caller's responsibility. The layer
+   knows nothing about what the hook does.
+2. **Retries are the caller's choice.** The transaction opened for the hooks is retried according
+   to `WithHooksRetries(backoff, limit)`. Without it the default applies: **no retry**. Under a
+   non-zero limit the hooks execute again on every attempt, which rule 1 makes consequential —
+   ask for retries only when the hooks are idempotent outside the database too.
+3. **Hooks may not be used inside a transaction.** On a handle for which `IsTx()` is true, passing
+   either hook is `ErrInvalidArgument`. The layer would otherwise hold two retry policies at once —
+   the hooks' and the enclosing `DoTx`'s — with no sound way to reconcile them: it cannot replay
+   the statements the caller issued earlier, nor roll back to a point the caller did not mark.
+   Hooks are therefore confined to single-statement writes (`Create`, `Update`, `Delete`) outside a
+   transaction. Inside one, the equivalent effect is written directly in the `DoTx` handler, which
+   is the composition the hooks are a shorthand for.
 
 ---
 
@@ -729,8 +747,9 @@ example `WithOperation` together with `WithOplog`, or `WithOplog` together with 
 
 | Option | What it enables | Where it is used |
 |---|---|---|
-| `WithBeforeWrite(fn func(ctx, Reader, Writer, any) error)` | A pre-write check or effect **inside the write's transaction**; a non-nil return aborts the write. Cannot be combined with `WithOplog` | Normalization, cross-row preconditions that must not be bypassable at a call site |
-| `WithAfterWrite(fn func(ctx, Reader, Writer, any) error)` | A post-write effect **in the same transaction**, rolled back atomically on error; runs after `WithOperation` has filled its descriptor, so the hook may act on it. Cannot be combined with `WithOplog` | Transactional outbox enqueue, audit rows, derived-state updates. The layer guarantees atomicity; it does not know what the hook does |
+| `WithBeforeWrite(fn func(ctx, Reader, Writer, any) error)` | A pre-write check or effect **inside the write's transaction**; a non-nil return aborts the write. Rejected with `ErrInvalidArgument` on a transaction-scoped handle (§5). Cannot be combined with `WithOplog` | Normalization, cross-row preconditions that must not be bypassable at a call site |
+| `WithAfterWrite(fn func(ctx, Reader, Writer, any) error)` | A post-write effect **in the same transaction**, rolled back atomically on error — database effects only, never the hook's effects outside it; runs after `WithOperation` has filled its descriptor, so the hook may act on it. Rejected with `ErrInvalidArgument` on a transaction-scoped handle (§5). Cannot be combined with `WithOplog` | Transactional outbox enqueue, audit rows, derived-state updates. The layer guarantees atomicity; it does not know what the hook does |
+| `WithHooksRetries(backoff, limit)` | Retry policy for the transaction the layer opens for the hooks. Default: **no retry** (`limit = 0`). Each attempt re-runs the hooks, so a non-zero limit is a claim that they are idempotent outside the database as well as inside it. No effect without a hook | Hooked writes on a contended row, where a lost compare-and-swap or a serialization failure is worth one more attempt |
 | `WithVetForWrite(fn func(ctx, core.WriteOp, any) error)` | Caller-supplied validation at the write choke point, additional to the model's own `core.VetForWriter` | Rules that do not belong on the model: request-scoped, cross-aggregate, or policy-derived |
 | `WithSkipVetForWrite()` | A controlled, auditable bypass of both validation paths | Trusted system and migration writes only — never a default, and every use is reviewable |
 
@@ -867,7 +886,7 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 |---|---|---|
 | **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
-| **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
+| **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer`, hook transaction contract with `WithHooksRetries` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
 | **3a — Audit structure** | Leaf `internal/db/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
 | **3b — Audit persistence** | In `internal/db`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
 | **4 — Schema and bootstrap** | `Migrator` with advisory-lock single-runner, dirty-state reporting, `WithPreMigrationHook`, per-domain oplog table creation and idempotent ticket seeding | Ticket seeding depends on `WithOnConflict` and the advisory lock; runtime ticketing depends on seeding |

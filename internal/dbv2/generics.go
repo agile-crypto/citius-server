@@ -109,6 +109,7 @@ func FindWhere[T any](ctx context.Context, r Reader, where string, args []any, o
 //   - [WithAfterWrite]         — hook run after the INSERT, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithOnConflict]         — make the insert idempotent.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
@@ -142,6 +143,7 @@ func Create[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //   - [WithAfterWrite]         — hook run after the UPDATE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.
@@ -170,6 +172,7 @@ func Update[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //   - [WithAfterWrite]         — hook run after the DELETE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.

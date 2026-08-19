@@ -405,6 +405,26 @@ func TestWithSkipVetForWrite_SetsFlag(t *testing.T) {
 	require.True(t, getOpts(WithSkipVetForWrite()).withSkipVetForWrite)
 }
 
+// 4.4.5 — the hooks' retry policy. A limit of 0 is the default *and* a
+// legitimate value: it means "no retry", which is what the layer must do when the
+// caller says nothing.
+func TestWithHooksRetries_StoresBackoffAndLimit(t *testing.T) {
+	def := getOpts()
+	require.Nil(t, def.withHooksBackoff, "no backoff by default")
+	require.Equal(t, 0, def.withHooksRetryLimit, "no retry by default")
+
+	b := ExpBackoff{Base: time.Millisecond, Cap: time.Second}
+	o := getOpts(WithHooksRetries(b, 4))
+	require.Equal(t, b, o.withHooksBackoff)
+	require.Equal(t, 4, o.withHooksRetryLimit)
+
+	// An explicit zero is indistinguishable from the default by design: both mean
+	// "do not retry".
+	zero := getOpts(WithHooksRetries(ConstBackoff{}, 0))
+	require.Equal(t, ConstBackoff{}, zero.withHooksBackoff)
+	require.Equal(t, 0, zero.withHooksRetryLimit)
+}
+
 // ---------------------------------------------------------------------------
 // §4.5 — Transaction options
 // ---------------------------------------------------------------------------

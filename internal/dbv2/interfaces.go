@@ -141,6 +141,24 @@ type Reader interface {
 // handles the audit write, and mixing it with caller-supplied hooks would let a
 // hook run outside the audited unit of work.
 //
+// # Hooks and transactions
+//
+// When either hook is supplied, the layer opens a transaction around steps 2 to
+// 7, so the hooks and the statement commit together or roll back together. Three
+// consequences follow, and callers must plan for all three:
+//
+//   - What rolls back is what the *database* holds. An effect a hook performs
+//     outside the database — a published message, a metric, a call to another
+//     service — is not undone by the rollback, and reverting it is the caller's
+//     responsibility.
+//   - That transaction is retried according to [WithHooksRetries], which defaults
+//     to no retry. Under a non-zero limit the hooks run again on each attempt.
+//   - Hooks may not be used on a handle that is already transaction-scoped
+//     ([Writer.IsTx] reports true), because the hook retry policy and the
+//     enclosing transaction's would conflict. They are therefore available only on
+//     single-statement writes: Create, Update and Delete outside a transaction.
+//     Inside one, perform the effect in the [Writer.DoTx] handler instead.
+//
 // DeleteWhere and Exec skip steps 2, 3 and 7.
 type Writer interface {
 	// Create inserts value into the database.
@@ -154,6 +172,7 @@ type Writer interface {
 	//   - [WithAfterWrite]          — hook run after the INSERT, in the same transaction.
 	//   - [WithVetForWrite]         — caller-supplied validation.
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
+	//   - [WithHooksRetries]        — retry policy for the hooks' transaction.
 	//   - [WithOnConflict]          — make the insert idempotent (ON CONFLICT).
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
 	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
@@ -189,6 +208,7 @@ type Writer interface {
 	//   - [WithAfterWrite]          — hook run after the UPDATE, in the same transaction.
 	//   - [WithVetForWrite]         — caller-supplied validation.
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
+	//   - [WithHooksRetries]        — retry policy for the hooks' transaction.
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
 	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 	//   - [WithQueryTimeout]        — per-call statement deadline.
@@ -214,6 +234,7 @@ type Writer interface {
 	//   - [WithAfterWrite]          — hook run after the DELETE, in the same transaction.
 	//   - [WithVetForWrite]         — caller-supplied validation.
 	//   - [WithSkipVetForWrite]     — bypass both validation paths.
+	//   - [WithHooksRetries]        — retry policy for the hooks' transaction.
 	//   - [WithReturnRowsAffected]  — expose the rows-affected count.
 	//   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 	//   - [WithQueryTimeout]        — per-call statement deadline.

@@ -17,8 +17,8 @@ be realized. Cases that were implemented exactly as written are not listed.
 
 | | Count |
 |---|---|
-| P0/P1 cases marked `[IMPLEMENTED]` | 208 |
-| P0/P1 cases **not** implemented (see §3) | 2 |
+| P0/P1 cases marked `[IMPLEMENTED]` | 210 |
+| P0/P1 cases **not** implemented (see §3) | 0 |
 | Test files added | 9 |
 | Suite status | `go test ./internal/dbv2/ -race` passes |
 
@@ -80,12 +80,19 @@ Three fixtures were introduced that `testhelper_test.go` does not provide.
 
 ## 3. P0/P1 cases **not** implemented
 
-| # | Test | Why not, and what is needed |
-|---|---|---|
-| 12.1.12 | `TestCreate_WithOnConflict_DoNothing` **[PG]** | Marked `[PG]` in `testcases.md`, which states such tests "must not be written against SQLite, where they would either not compile a valid statement or silently pass for the wrong reason". They belong to a PostgreSQL integration suite, which does not exist yet. The option's *rejection* path is covered on SQLite by 4.9.4. |
-| 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` **[PG]** | Same. |
+**None.** Every P0 and P1 case is implemented.
 
-Note that 5.11 (`TestClassifyDriverError_PostgresSQLSTATE`), though also marked
+12.1.12 and 12.1.13 were initially skipped as `[PG]` and are now implemented on
+SQLite — the marking was incorrect. `ON CONFLICT` had been swept into the
+specification's list of Postgres-specific semantics (§1) alongside advisory
+locks, `SKIP LOCKED` and SQLSTATE 40001, but unlike those SQLite implements it
+(upserts since 3.24.0, June 2018). Both cases were verified to pass against
+SQLite exactly as written, with the primary key and with a composite unique index
+as the conflict target. The `[PG]` mark has been removed from `testcases.md`,
+along with a note on the one genuine divergence — `ON CONFLICT ON CONSTRAINT
+<name>` is Postgres-only, and the layer does not expose it.
+
+Note that 5.11 (`TestClassifyDriverError_PostgresSQLSTATE`), though marked
 `[PG]`, **is** implemented: its own case text says it "uses fabricated
 `*pgconn.PgError` values, so it needs the driver but not a live server".
 
@@ -106,7 +113,7 @@ project owner's decision to record this as a limitation rather than change
 
 | # | Implemented as |
 |---|---|
-| 12.1.1, 12.1.2, 12.1.3, 12.1.4, 12.1.5, 12.1.7, 12.1.11, 12.1.15 | Single value only. The array half of each case is outstanding. |
+| 12.1.1, 12.1.2, 12.1.3, 12.1.4, 12.1.5, 12.1.7, 12.1.11, 12.1.12, 12.1.13, 12.1.15, 12.1.17 | Single value only. The array half of each case is outstanding. |
 
 When array support lands, the shape to restore is a `single value` / `array of
 values` subtest pair per case; the assertions are otherwise identical. Note that
@@ -143,7 +150,24 @@ generic `FindWhere[T]` returns a **non-nil** empty slice. The stronger non-nil
 guarantee is the generic helper's, not the interface method's, which is why only
 16.6 asserts it.
 
-### 4.5 Cases whose assertion needed raw SQL rather than a Go value
+### 4.5 12.4.9 and 12.4.10 — implemented, currently failing by design
+
+Both cases are written and both fail at the time of writing, because `inOwnTx`
+still calls `DoTx` with no options and therefore inherits the package default of
+three retries instead of consulting `WithHooksRetries`. Wiring the option into
+`inOwnTx` is the project owner's change, deliberately left undone in this pass.
+
+| # | Fails as |
+|---|---|
+| 12.4.9 | Hook runs 4 times, want 1; the error surfaces as `CodeUnavailable` ("retry limit of 3 exhausted") instead of the hook's own `CodeSerializationFailure`. |
+| 12.4.10, subtest `exhausts the limit` | Hook runs 4 times (the default limit), want 3 (the requested limit + 1). |
+
+The other two subtests of 12.4.10 pass today for the wrong reason: the default
+retry produces the same observable outcome as the requested one. That is exactly
+why 12.4.9 exists — it is the case that distinguishes "the layer retries because
+the caller asked" from "the layer retries because it always does".
+
+### 4.6 Cases whose assertion needed raw SQL rather than a Go value
 
 | # | Note |
 |---|---|

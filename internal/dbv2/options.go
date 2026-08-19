@@ -187,6 +187,8 @@ type options struct {
 	withAfterWrite      AfterWriteFn
 	withVetForWrite     VetForWriteFn
 	withSkipVetForWrite bool
+	withHooksBackoff    Backoff
+	withHooksRetryLimit int
 
 	// --- transaction control (§8.5) ------------------------------------------
 	withRetryLimit        int
@@ -528,13 +530,30 @@ func WithSkipDefaultTransaction() Option {
 // WithBeforeWrite registers a hook run immediately before the write's statement,
 // inside the write's transaction. A non-nil return aborts the write.
 //
+// The layer opens that transaction itself, so the hook, the statement and any
+// [WithAfterWrite] hook either all succeed or all roll back. What rolls back is
+// what the database holds: an effect the hook performs *outside* the database —
+// a published message, a counter, a call to another service — is the caller's to
+// undo, and the layer neither tracks nor reverses it. The transaction may be
+// retried under [WithHooksRetries], which runs the hook again.
+//
+// Cannot be used on a handle that is already transaction-scoped ([Writer.IsTx]
+// reports true): the hook retry policy and the enclosing transaction's would
+// conflict, so hooks are confined to single-statement writes. Passing one inside
+// a transaction is CodeInvalidArgument.
+//
 // Cannot be combined with [WithOplog]; passing both is CodeInvalidArgument.
 func WithBeforeWrite(fn BeforeWriteFn) Option {
 	return func(o *options) { o.withBeforeWrite = fn }
 }
 
 // WithAfterWrite registers a hook run after a successful write, inside the same
-// transaction. A non-nil return triggers a rollback of the entire transaction.
+// transaction. A non-nil return triggers a rollback of the entire transaction —
+// the statement's row included.
+//
+// The atomicity guarantee, its limit for non-database effects, and the
+// restriction to non-transactional handles are the same as for
+// [WithBeforeWrite].
 //
 // When [WithOperation] is also set, it is filled before this hook runs, so the
 // hook may act on the recorded descriptor (e.g. batch it into an outbox).
@@ -560,6 +579,31 @@ func WithVetForWrite(fn VetForWriteFn) Option {
 // and should be reviewable as such.
 func WithSkipVetForWrite() Option {
 	return func(o *options) { o.withSkipVetForWrite = true }
+}
+
+// WithHooksRetries sets the retry policy of the transaction the layer opens for
+// [WithBeforeWrite] / [WithAfterWrite].
+//
+// A hooked write is a transaction of the layer's own making, and a transaction
+// needs a retry policy. The default is **no retry** (limit 0): retrying is a
+// decision only the caller can make, and a hook re-runs on every attempt — which
+// is safe for what it writes to the database, since that rolls back, and unsafe
+// for anything it does outside one. Ask for retries only when the hooks are
+// idempotent in that wider sense.
+//
+// limit bounds the retries *after* the first attempt, as [WithRetryLimit] does;
+// backoff is the delay curve, as [WithBackoff]. A nil backoff falls back to the
+// package default.
+//
+// It has no effect without a hook: without one there is no layer-opened
+// transaction to retry.
+//
+// Applies to [Writer.Create], [Writer.Update] and [Writer.Delete].
+func WithHooksRetries(backoff Backoff, limit int) Option {
+	return func(o *options) {
+		o.withHooksBackoff = backoff
+		o.withHooksRetryLimit = limit
+	}
 }
 
 // ---------------------------------------------------------------------------

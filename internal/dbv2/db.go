@@ -858,12 +858,17 @@ func (db *DB) runWrite(
 	if err := db.checkWritable(ctx, op); err != nil {
 		return err
 	}
+
+	if err := db.checkHooksOutsideTx(ctx, op, opts); err != nil {
+		return err
+	}
+
 	var writeFn func(ctx context.Context) error
 	// Run in its own transaction if the caller is not already in one and either hook is set, so the hook runs inside the write's transaction and rolls back with it.
 	if !db.IsTx() && (opts.withBeforeWrite != nil || opts.withAfterWrite != nil) {
 		writeFn = func(ctx context.Context) error {
 			// no TX options, run with the default
-			return db.inOwnTx(ctx, op, func(txDB *DB) error {
+			return db.inOwnTx(ctx, op, opts, func(txDB *DB) error {
 				return writePipeline(ctx, txDB, op, opts, value, writeOp, stmt, checkRowsCount)
 			})
 		}
@@ -876,10 +881,9 @@ func (db *DB) runWrite(
 }
 
 // inOwnTx runs fn as one transaction, handing it the transaction-scoped handle.
-// It is equivalent to [DB.DoTx] with a [DB] handle rather than a [TxHandler].
-//
-// Options are the same as [DB.DoTx], as they are passed through.
-func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error, opt ...Option) error {
+// It starts a transaction with backoff set to opts.withHooksBackoff and retry limit set to opts.withHooksRetryLimit,
+// and use opts.withQueryTimeout as the statement timeout for the transaction.
+func (db *DB) inOwnTx(ctx context.Context, op errors.Op, opts options, fn func(w *DB) error) error {
 	return db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
 		txDB, ok := w.(*DB)
 		if !ok {
@@ -887,7 +891,31 @@ func (db *DB) inOwnTx(ctx context.Context, op errors.Op, fn func(w *DB) error, o
 				"transaction handle is %T, not *DB", w)
 		}
 		return fn(txDB)
-	}, opt...)
+	}, WithBackoff(opts.withHooksBackoff), WithRetryLimit(opts.withHooksRetryLimit), WithQueryTimeout(opts.withQueryTimeout))
+}
+
+// checkHooksOutsideTx refuses a write hook on a transaction-scoped handle.
+//
+// A hooked write is a transaction of the layer's own making, retried under
+// [WithHooksRetries]. Inside a transaction the caller already owns there is no
+// way to honour that: the layer cannot replay statements the caller issued before
+// this one, and cannot roll back to a point the caller did not mark. Rather than
+// pick one of the two retry policies and silently discard the other, hooks are
+// confined to single-statement writes (§8.4).
+//
+// A caller who needs an effect atomic with several statements has [Writer.DoTx],
+// which is the composition the hook option is a shorthand for.
+func (db *DB) checkHooksOutsideTx(ctx context.Context, op errors.Op, opts options) error {
+	if !db.IsTx() {
+		return nil
+	}
+	if opts.withBeforeWrite == nil && opts.withAfterWrite == nil {
+		return nil
+	}
+	return errors.New(ctx, op, errors.CodeInvalidArgument,
+		"WithBeforeWrite and WithAfterWrite cannot be used inside a transaction: "+
+			"their retry policy would conflict with the enclosing transaction's; "+
+			"perform the effect in the DoTx handler instead")
 }
 
 // checkWritable refuses a mutation on a handle scoped to a read-only
@@ -1011,6 +1039,11 @@ func (db *DB) updatePayload(ctx context.Context, op errors.Op, sch *schema.Schem
 // Create implements [Writer.Create]: it inserts value, running the hooks and
 // validation of the write execution order documented on [Writer].
 //
+// A [WithBeforeWrite] or [WithAfterWrite] hook makes the layer open a transaction
+// around the whole pipeline, so hook and statement commit or roll back together;
+// that transaction is retried per [WithHooksRetries] (no retry by default), and
+// the hooks may not be used on a handle that is already transaction-scoped.
+//
 // Returns CodeAlreadyExists on a unique-constraint violation unless
 // [WithOnConflict] absorbs it. Note that an absorbed conflict is a success with
 // zero rows affected, so [WithReturnRowsAffected] is the only way to tell an
@@ -1022,6 +1055,7 @@ func (db *DB) updatePayload(ctx context.Context, op errors.Op, sch *schema.Schem
 //   - [WithAfterWrite]         — hook run after the INSERT, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithOnConflict]         — make the insert idempotent.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every INSERT.
@@ -1116,6 +1150,7 @@ func (db *DB) setCreateAndUpdateTime(ctx context.Context, value any, op errors.O
 //   - [WithAfterWrite]         — hook run after the UPDATE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every UPDATE.
 //   - [WithQueryTimeout]       — per-call statement deadline.
@@ -1202,6 +1237,7 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 //   - [WithAfterWrite]         — hook run after the DELETE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithSkipDefaultTransaction] — avoid the default transaction that GORM wraps around every DELETE.
 //   - [WithQueryTimeout]       — per-call statement deadline.

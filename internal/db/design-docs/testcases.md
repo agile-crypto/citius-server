@@ -26,6 +26,12 @@ integration suite against a real server; they must not be written against
 SQLite, where they would either not compile a valid statement or silently pass
 for the wrong reason.
 
+`ON CONFLICT` is deliberately **not** among them, despite appearing in the
+specification's list of Postgres-specific semantics (§1): SQLite has supported
+upserts since 3.24.0, and the column-list conflict target this layer exposes is
+the portable spelling. Only `ON CONFLICT ON CONSTRAINT <name>`, which the layer
+does not expose, is Postgres-only.
+
 **Arrange raw, act through the layer.** Seed with `mustCreateUser` /
 `mustCreateRole` (raw GORM) and assert effects with `requireUserRow` /
 `requireUserRowGone` / `countUserRows` (raw GORM). Use `requireUser` /
@@ -162,6 +168,7 @@ structure or interacting fields.
 | 4.4.2 | `TestWithAfterWrite_StoresHook` | Same for the after hook. | P0 [IMPLEMENTED] |
 | 4.4.3 | `TestWithVetForWrite_StoresValidator` | Same for the validator. | P0 [IMPLEMENTED] |
 | 4.4.4 | `TestWithSkipVetForWrite_SetsFlag` | Sets the flag; unset by default. | P0 [IMPLEMENTED] |
+| 4.4.5 | `TestWithHooksRetries_StoresBackoffAndLimit` | Stores the backoff and the limit; both are absent by default, and the default limit of 0 means "no retry" rather than "unset". | P2 [IMPLEMENTED] |
 
 ### 4.5 Transaction options (§8.5)
 
@@ -430,8 +437,8 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.1.9 | `TestCreate_WithVetForWrite_CallerValidator` | The caller's validator runs and can reject. | P2 |
 | 12.1.10 | `TestCreate_BothValidatorsRun` | Model validator then caller validator, in that order, both invoked when both pass. | P2 |
 | 12.1.11 | `TestCreate_WithReturnRowsAffected` | Reports 1 on success. | P1 [IMPLEMENTED] |
-| 12.1.12 | `TestCreate_WithOnConflict_DoNothing` **[PG]** | A duplicate insert succeeds, reports 0 rows affected, and leaves the original row unchanged. | P1 |
-| 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` **[PG]** | A duplicate insert updates the named columns and no others. | P1 |
+| 12.1.12 | `TestCreate_WithOnConflict_DoNothing` | A duplicate insert succeeds, reports 0 rows affected, and leaves the original row unchanged. Run against both conflict targets a repository uses: the primary key, and a composite unique index. | P1 [IMPLEMENTED] |
+| 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` | A duplicate insert updates the named columns and no others. Same two conflict targets as 12.1.12. | P1 [IMPLEMENTED] |
 | 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 |
 | 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 [IMPLEMENTED] |
 | 12.1.16 | `TestCreate_Oplogs` **TBD** | Testsuites for creating with oplogs | P3 |
@@ -489,6 +496,9 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.4.6 | `TestAfterWrite_CanWriteInSameTransaction` | A row written by the hook is visible after commit — the transactional-outbox property the hook exists for. | P2 |
 | 12.4.7 | `TestAfterWrite_ErrorRollsBackWrite` | A hook error rolls the parent write back: neither the row nor the hook's own write survives. | P2 |
 | 12.4.8 | `TestHooks_AppliedToAllSingleRowWrites` | Table-driven over Create, Update, Delete: both hooks fire for each. | P2 |
+| 12.4.9 | `TestHooks_NotRetriedByDefault` | Without `WithHooksRetries`, a hook returning a retryable error is invoked exactly once and the error surfaces: the layer opens the hooks' transaction for atomicity, never adopting a retry policy the caller did not ask for. | P2 [IMPLEMENTED] |
+| 12.4.10 | `TestHooks_RetriedWithHooksRetries` | With `WithHooksRetries(backoff, limit)`, a hook failing with a retryable error is re-invoked up to the limit; a hook that fails once and then succeeds lets the write commit. Covers both hooks. | P2 [IMPLEMENTED] |
+| 12.4.11 | `TestHooks_InsideTransaction_InvalidArgument` | Passing either hook to a write issued on a transaction-scoped handle fails with `CodeInvalidArgument`; the hook is never invoked and no row is written. Table-driven over Create, Update and Delete (§5). | P2 [IMPLEMENTED] |
 
 ### 12.5 `Exec`
 
@@ -531,13 +541,12 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.18 | `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable` | With `WithNestedTransaction`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 |
 | 13.19 | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` | A successful nested transaction's writes are visible after the outer commit, and vanish if the outer rolls back. | P2 |
 | 13.20 | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` | On a non-tx handle the option changes nothing: a normal transaction is opened. | P2 |
-| 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` **[PG]** | A write inside a read-only transaction fails. | P2 |
+| 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` | A write inside a read-only transaction fails. Must check all write-methods. | P2 |
 | 13.22 | `TestDoTx_WithTxIsolation_Applied` **[PG]** | The requested level is in effect (`SHOW transaction_isolation`) and is set before the first statement. | P2 |
 | 13.23 | `TestDoTx_Serializable_RetriesOn40001` **[PG]** | Two concurrent serializable transactions produce a 40001 that the loop retries to success. | P2 |
 | 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. The test must use `time.Sleep` inside the transactions to assert correctness. | P2 |
-| 13.25 | `TestDoTx_Now_SharedByReaderAndWriter` | The handler's Reader and Writer report the same transaction time. | P2 |
-| 13.26 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 |
-| 13.27 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 |
+| 13.25 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 |
+| 13.26 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 |
 ---
 
 ## 14. `DB` advisory locks

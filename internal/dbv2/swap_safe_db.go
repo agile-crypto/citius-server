@@ -204,6 +204,7 @@ func (s *SwapSafeDB) Now(ctx context.Context) (time.Time, error) {
 //   - [WithAfterWrite]         — hook run after the INSERT, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithOnConflict]         — make the insert idempotent.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
@@ -231,6 +232,7 @@ func (s *SwapSafeDB) Create(ctx context.Context, value any, opt ...Option) error
 //   - [WithAfterWrite]         — hook run after the UPDATE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.
@@ -255,6 +257,7 @@ func (s *SwapSafeDB) Update(ctx context.Context, value any, opt ...Option) error
 //   - [WithAfterWrite]         — hook run after the DELETE, in the same transaction.
 //   - [WithVetForWrite]        — caller-supplied validation.
 //   - [WithSkipVetForWrite]    — bypass both validation paths.
+//   - [WithHooksRetries]       — retry policy for the hooks' transaction.
 //   - [WithReturnRowsAffected] — expose the rows-affected count.
 //   - [WithQueryTimeout]       — per-call statement deadline.
 //   - [WithOperation]          — record the mutation instead of writing an entry.

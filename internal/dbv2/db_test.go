@@ -1831,3 +1831,195 @@ func TestCreate_WithOnConflict_DoUpdate(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// §12.4 — Hooks: transaction contract (phase 2)
+// ---------------------------------------------------------------------------
+
+// retryableHook returns a before-write hook that fails with a retryable error on
+// its first failWhile invocations and succeeds afterwards, counting every call.
+//
+// A retryable code is what makes the retry loop visible: the layer's default
+// classifier retries CodeSerializationFailure, so whether the hook runs again is
+// decided by the hook retry policy alone.
+func retryableHook(calls *int, failWhile int) BeforeWriteFn {
+	return func(ctx context.Context, _ Reader, _ Writer, _ any) error {
+		*calls++
+		if *calls <= failWhile {
+			return errors.New(ctx, "dbv2.test", errors.CodeSerializationFailure,
+				"simulated serialization failure in hook")
+		}
+		return nil
+	}
+}
+
+// 12.4.9 — without WithHooksRetries a hook is invoked exactly once. The layer
+// opens the hooks' transaction for atomicity; it does not thereby adopt a retry
+// policy the caller never asked for.
+func TestHooks_NotRetriedByDefault(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("before-write hook", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+
+		err := db.Create(ctx, u, WithBeforeWrite(retryableHook(&calls, 100)))
+
+		require.Error(t, err)
+		require.True(t, errors.IsSerializationFailure(err), "want the hook's own error, got %v", err)
+		require.Equal(t, 1, calls, "the hook must run exactly once by default")
+		requireUserRowGone(t, g, u.PublicId)
+	})
+
+	t.Run("after-write hook", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+
+		err := db.Create(ctx, u, WithAfterWrite(func(ctx context.Context, _ Reader, _ Writer, _ any) error {
+			calls++
+			return errors.New(ctx, "dbv2.test", errors.CodeSerializationFailure, "simulated")
+		}))
+
+		require.Error(t, err)
+		require.Equal(t, 1, calls, "the hook must run exactly once by default")
+		requireUserRowGone(t, g, u.PublicId)
+	})
+}
+
+// 12.4.10 — with WithHooksRetries the hooks' transaction is retried: a hook that
+// fails once and then succeeds lets the write commit, and an always-failing hook
+// runs exactly limit+1 times.
+func TestHooks_RetriedWithHooksRetries(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("recovers on the second attempt", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+
+		require.NoError(t, db.Create(ctx, u,
+			WithBeforeWrite(retryableHook(&calls, 1)),
+			WithHooksRetries(ConstBackoff{}, 3)))
+
+		require.Equal(t, 2, calls, "one failed attempt, then success")
+		requireUserRow(t, g, u.PublicId)
+	})
+
+	t.Run("exhausts the limit", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+
+		err := db.Create(ctx, u,
+			WithBeforeWrite(retryableHook(&calls, 100)),
+			WithHooksRetries(ConstBackoff{}, 2))
+
+		require.Error(t, err)
+		require.Equal(t, 3, calls, "one initial attempt plus two retries")
+		requireUserRowGone(t, g, u.PublicId)
+	})
+
+	t.Run("after-write hook is retried too", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+
+		require.NoError(t, db.Create(ctx, u,
+			WithAfterWrite(func(ctx context.Context, _ Reader, _ Writer, _ any) error {
+				calls++
+				if calls <= 1 {
+					return errors.New(ctx, "dbv2.test", errors.CodeSerializationFailure, "simulated")
+				}
+				return nil
+			}),
+			WithHooksRetries(ConstBackoff{}, 3)))
+
+		require.Equal(t, 2, calls)
+		requireUserRow(t, g, u.PublicId)
+	})
+}
+
+// 12.4.11 — a hook on a transaction-scoped handle is rejected: the hooks' retry
+// policy and the enclosing transaction's cannot both be honoured (§5).
+func TestHooks_InsideTransaction_InvalidArgument(t *testing.T) {
+	ctx := context.Background()
+
+	// arrange seeds whatever the write needs and returns the act. Seeding happens
+	// before the row-count baseline is taken, so the baseline measures the write
+	// under test and nothing else.
+	writes := []struct {
+		name    string
+		arrange func(t *testing.T, g *gorm.DB) func(ctx context.Context, w Writer, opt Option) error
+	}{
+		{"Create", func(t *testing.T, g *gorm.DB) func(context.Context, Writer, Option) error {
+			return func(ctx context.Context, w Writer, opt Option) error {
+				return w.Create(ctx, newUser("Alice", "admin"), opt)
+			}
+		}},
+		{"Update", func(t *testing.T, g *gorm.DB) func(context.Context, Writer, Option) error {
+			u := mustCreateUser(t, g, newUser("Bob", "admin"))
+			return func(ctx context.Context, w Writer, opt Option) error {
+				u.Email = "changed@example.com"
+				return w.Update(ctx, u, WithFieldMasks("email"), opt)
+			}
+		}},
+		{"Delete", func(t *testing.T, g *gorm.DB) func(context.Context, Writer, Option) error {
+			u := mustCreateUser(t, g, newUser("Carol", "admin"))
+			return func(ctx context.Context, w Writer, opt Option) error {
+				return w.Delete(ctx, u, opt)
+			}
+		}},
+	}
+
+	hooks := []struct {
+		name string
+		opt  func(calls *int) Option
+	}{
+		{"WithBeforeWrite", func(calls *int) Option {
+			return WithBeforeWrite(func(context.Context, Reader, Writer, any) error {
+				*calls++
+				return nil
+			})
+		}},
+		{"WithAfterWrite", func(calls *int) Option {
+			return WithAfterWrite(func(context.Context, Reader, Writer, any) error {
+				*calls++
+				return nil
+			})
+		}},
+	}
+
+	for _, wr := range writes {
+		for _, h := range hooks {
+			t.Run(wr.name+"/"+h.name, func(t *testing.T) {
+				db, g := setupDB(t)
+				mustCreateDefaultRoles(t, g)
+				act := wr.arrange(t, g)
+				before := countUserRows(t, g)
+
+				calls := 0
+				err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+					return act(ctx, w, h.opt(&calls))
+				})
+
+				require.Error(t, err)
+				require.True(t, errors.IsInvalidArgument(err), "want invalid argument, got %v", err)
+				require.Zero(t, calls, "the hook must never be invoked")
+				require.Equal(t, before, countUserRows(t, g),
+					"the rejected write must not change the table")
+			})
+		}
+	}
+}
