@@ -307,6 +307,7 @@ for what that broader sweep would cover).
 | 8.6 | `TestBreaker_WrapsEveryOperation` | Table-driven over all 13 `Reader`/`Writer` methods — `LookupByID`, `LookupWhere`, `FindWhere`, `Query`, `ScanRows`, `Create`, `Update`, `Delete`, `DeleteWhere`, `Exec`, `DoTx`, `AdvisoryLock`, `TryAdvisoryLock` — each increments the breaker's call count exactly once. Catches an operation added later without breaker wiring. | P5 |
 | 8.7 | `TestBreaker_NotConfigured_NoOp` | With no breaker, every operation behaves identically. | P5 |
 | 8.8 | `TestBreaker_FailurePropagates` | A failing operation returns its own error, not the breaker's, while still being recorded as a failure. | P5 |
+| 8.9 | `TestBreaker_Open_HookedWriteOpensNoTransaction` | With an open breaker, a write carrying `WithBeforeWrite`/`WithAfterWrite` returns `CodeUnavailable`, the hook is never invoked, and no transaction is opened. §5 makes the breaker step 1, so an open circuit must not first `BEGIN` a transaction it will only roll back. | P5 |
 
 ---
 
@@ -480,7 +481,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.3.8 | `TestDeleteWhere_RemovesMatching` | Matching rows go, non-matching rows stay. | P0 [IMPLEMENTED] |
 | 12.3.9 | `TestDeleteWhere_NoMatchIsNotError` | Zero rows deleted returns nil. | P0 [IMPLEMENTED] |
 | 12.3.10 | `TestDeleteWhere_ReportsRowsAffected` | The count matches the number of matching rows. | P1 [IMPLEMENTED] |
-| 12.3.11 | `TestDeleteWhere_IgnoresHooksAndValidation` | With before, after and vet hooks all registered (options `DeleteWhere` does not document as supported), none is invoked and the delete still succeeds — an instance of the general no-op rule (§4.9), not a `DeleteWhere`-specific carve-out. | P2 |
+| 12.3.11 | `TestDeleteWhere_IgnoresHooksAndValidation` | With before, after and vet hooks all registered (options `DeleteWhere` does not document as supported), none is invoked and the delete still succeeds — an instance of the general no-op rule (§4.9), not a `DeleteWhere`-specific carve-out. Holds inside a transaction as well, where the same options are *rejected* on `Create`/`Update`/`Delete` (12.4.11): an option a method does not support is ignored, never rejected. | P2 |
 | 12.3.12 | `TestDeleteWhere_ArgsAreParameterized` | An injection attempt in the args deletes nothing. | P0 [IMPLEMENTED] |
 | 12.3.13 | `TestDeleteWhere_EmptyWhere_InvalidArgument` | An empty predicate is rejected rather than silently truncating the table. | P0 [IMPLEMENTED] |
 
@@ -547,6 +548,9 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. The test must use `time.Sleep` inside the transactions to assert correctness. | P2 |
 | 13.25 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 |
 | 13.26 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 |
+| 13.27 | `TestDoTx_UnsupportedIsolation_NotImplemented` | On SQLite, `IsolationDefault` and `IsolationSerializable` are accepted (they match what the dialect actually provides) while `IsolationReadCommitted`, `IsolationRepeatableRead` and `IsolationReadOnlyDeferrable` fail with `CodeNotImplemented` before any `BEGIN`, and the handler never runs. §1 requires a capability the dialect cannot provide to fail at call time rather than be accepted and ignored — the driver accepts every level silently, which is exactly the silent degradation this guards. The `[PG]` counterpart is 13.22. | P2 |
+| 13.28 | `TestDoTx_ReadOnlyDeferrable_SetsDeferrable` **[PG]** | `WithTxIsolation(IsolationReadOnlyDeferrable)` puts the transaction in `SERIALIZABLE READ ONLY DEFERRABLE`, asserted through `SHOW transaction_isolation` and `SHOW transaction_read_only`, and the mode is set before the first statement. `database/sql` can express neither half beyond the isolation level, so the layer emits `SET TRANSACTION` itself; without this the level silently degrades to plain `SERIALIZABLE`. Read-only is implied by the level and need not be requested separately. | P2 |
+| 13.29 | `TestDoTx_RollbackFailure_IsLogged` | When the rollback of a failed transaction *itself* fails, one Error record is emitted with message `LogMsgRollbackFailed` and the rollback's error text. The handler's own error is still what the caller receives. A failed rollback leaves the connection in an indeterminate state and is discarded by GORM's `Transaction`, so this log line is the only place it survives. | P2 |
 ---
 
 ## 14. `DB` advisory locks

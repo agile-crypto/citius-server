@@ -30,6 +30,7 @@ package dbv2
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -114,6 +115,13 @@ func (a *alwaysInvalidUser) VetForWrite(_ context.Context, _ core.WriteOp) error
 	return &vetError{msg: "alwaysInvalidUser: validation always fails"}
 }
 
+// testModels is every schema the test databases are migrated for.
+//
+// One list, used by both dialects' setup and by the PostgreSQL truncation, so a
+// model added here reaches every test database without a second edit — and cannot
+// be migrated on one dialect but forgotten on the other.
+var testModels = []any{&User{}, &Role{}, &UserMetadata{}}
+
 // ---------------------------------------------------------------------------
 // Database setup
 // ---------------------------------------------------------------------------
@@ -161,7 +169,7 @@ func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
 		t.Fatalf("openTestDB(%q): open: %v", label, err)
 	}
 
-	if err := db.underlying.AutoMigrate(&User{}, &Role{}, &UserMetadata{}); err != nil {
+	if err := db.underlying.AutoMigrate(testModels...); err != nil {
 		t.Fatalf("openTestDB(%q): AutoMigrate: %v", label, err)
 	}
 
@@ -190,6 +198,107 @@ func setupDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
 	t.Helper()
 
 	return openTestDB(t, "", opt...)
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL test database
+// ---------------------------------------------------------------------------
+
+// Environment read by the [PG] tests. Everything defaults to the local
+// development container, so a developer with it running needs only POSTGRES=1.
+const (
+	envPostgres = "POSTGRES"
+
+	envPGHost     = "PGHOST"
+	envPGPort     = "PGPORT"
+	envPGUser     = "PGUSER"
+	envPGPassword = "PGPASSWORD"
+	envPGDatabase = "PGDATABASE"
+
+	defaultPGHost     = "127.0.0.1"
+	defaultPGPort     = "5433"
+	defaultPGUser     = "citius"
+	defaultPGPassword = "citius"
+	defaultPGDatabase = "citius_test"
+)
+
+// postgresEnabled reports whether the [PG] tests must run.
+//
+// The switch is binary and opt-in: POSTGRES=1 means a server is available and
+// every [PG] test is expected to run against it. Anything else skips them, so the
+// default `go test` run needs no external service.
+func postgresEnabled() bool {
+	return os.Getenv(envPostgres) == "1"
+}
+
+// envOr returns the environment value for key, or def when it is unset or empty.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// postgresDSN builds the connection string from the standard libpq variables.
+func postgresDSN() string {
+	return fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+		envOr(envPGHost, defaultPGHost),
+		envOr(envPGPort, defaultPGPort),
+		envOr(envPGUser, defaultPGUser),
+		envOr(envPGPassword, defaultPGPassword),
+		envOr(envPGDatabase, defaultPGDatabase))
+}
+
+// pgTables are the tables the PostgreSQL tests own, derived from [testModels] so
+// the two cannot drift apart. Order is irrelevant: they are truncated in one
+// statement, with CASCADE.
+var pgTables = func() []string {
+	names := make([]string, 0, len(testModels))
+	for _, m := range testModels {
+		names = append(names, m.(interface{ TableName() string }).TableName())
+	}
+	return names
+}()
+
+// setupPostgresDB returns a *[DB] over the PostgreSQL test database, skipping the
+// test when POSTGRES is not 1.
+//
+// Unlike [setupDB] the database is shared rather than per-test, so the tables are
+// emptied on the way in as well as on the way out: a test must not inherit rows
+// from whichever test ran before it, and must not leave any behind.
+func setupPostgresDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
+	t.Helper()
+
+	if !postgresEnabled() {
+		t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
+	}
+
+	db, err := Open(context.Background(), DBNamePostgres, postgresDSN(), opt...)
+	if err != nil {
+		t.Fatalf("setupPostgresDB: open %s: %v", postgresDSN(), err)
+	}
+
+	if err := db.underlying.AutoMigrate(testModels...); err != nil {
+		t.Fatalf("setupPostgresDB: AutoMigrate: %v", err)
+	}
+
+	truncatePostgres(t, db.underlying)
+	t.Cleanup(func() {
+		truncatePostgres(t, db.underlying)
+		_ = db.Close()
+	})
+
+	return db, db.underlying
+}
+
+// truncatePostgres empties the test tables.
+func truncatePostgres(t *testing.T, g *gorm.DB) {
+	t.Helper()
+
+	stmt := "TRUNCATE " + strings.Join(pgTables, ", ") + " RESTART IDENTITY CASCADE"
+	if err := g.Exec(stmt).Error; err != nil {
+		t.Fatalf("truncatePostgres: %v", err)
+	}
 }
 
 // setupSwapSafeDB is [setupDB] wrapped in a *[SwapSafeDB].
