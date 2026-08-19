@@ -1705,3 +1705,129 @@ func TestUpdate_WithHook_SharesTransactionTimestamp(t *testing.T) {
 	require.Equal(t, row.UpdateTime.AsTime(), gotRole.CreateTime.AsTime(),
 		"the updated row and the hook's row must share the transaction timestamp")
 }
+
+// 12.1.12 — a duplicate insert absorbed by ON CONFLICT DO NOTHING succeeds,
+// reports 0 rows affected, and leaves the original row unchanged.
+//
+// Both conflict targets a repository realistically uses are covered: the primary
+// key, and a composite unique index — the natural-business-key case the option
+// exists for.
+func TestCreate_WithOnConflict_DoNothing(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		// target is the conflict target under test.
+		target []string
+		// duplicate builds a row that collides with u on that target.
+		duplicate func(u *User) *User
+	}{
+		{
+			name:   "primary key target",
+			target: []string{"public_id"},
+			duplicate: func(u *User) *User {
+				dup := newUser("Bob", "admin")
+				dup.PublicId = u.PublicId
+				return dup
+			},
+		},
+		{
+			name:   "composite unique index target",
+			target: []string{"name", "version"},
+			duplicate: func(u *User) *User {
+				// A different primary key, colliding on the (name, version) index.
+				dup := newUser(u.Name, "admin")
+				dup.Version = u.Version
+				dup.Email = "other@example.com"
+				return dup
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			mustCreateDefaultRoles(t, g)
+
+			u := newUser("Alice", "admin")
+			require.NoError(t, db.Create(ctx, u))
+			before := requireUserRow(t, g, u.PublicId)
+
+			var rows int64
+			require.NoError(t, db.Create(ctx, tc.duplicate(u),
+				WithOnConflict(OnConflict{Columns: tc.target, Action: ConflictDoNothing}),
+				WithReturnRowsAffected(&rows)))
+
+			require.Equal(t, int64(0), rows,
+				"an absorbed conflict is a success with zero rows affected")
+			require.Equal(t, int64(1), countUserRows(t, g), "no row may be inserted")
+
+			after := requireUserRow(t, g, u.PublicId)
+			require.Equal(t, before.Email, after.Email, "the original row must be unchanged")
+			require.Equal(t, before.Name, after.Name)
+			require.Equal(t, before.Version, after.Version)
+		})
+	}
+}
+
+// 12.1.13 — a duplicate insert with ON CONFLICT DO UPDATE writes the named
+// columns and no others.
+func TestCreate_WithOnConflict_DoUpdate(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name      string
+		target    []string
+		duplicate func(u *User) *User
+	}{
+		{
+			name:   "primary key target",
+			target: []string{"public_id"},
+			duplicate: func(u *User) *User {
+				dup := newUser(u.Name, "admin")
+				dup.PublicId = u.PublicId
+				dup.Version = u.Version
+				return dup
+			},
+		},
+		{
+			name:   "composite unique index target",
+			target: []string{"name", "version"},
+			duplicate: func(u *User) *User {
+				dup := newUser(u.Name, "admin")
+				dup.Version = u.Version
+				return dup
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			mustCreateDefaultRoles(t, g)
+
+			u := newUser("Alice", "admin")
+			require.NoError(t, db.Create(ctx, u))
+			before := requireUserRow(t, g, u.PublicId)
+
+			dup := tc.duplicate(u)
+			dup.Email = "updated@example.com"
+			dup.Active = false // not named in UpdateColumns: must not be written
+
+			require.NoError(t, db.Create(ctx, dup,
+				WithOnConflict(OnConflict{
+					Columns:       tc.target,
+					Action:        ConflictDoUpdate,
+					UpdateColumns: []string{"email"},
+				})))
+
+			require.Equal(t, int64(1), countUserRows(t, g), "the conflict must update, not insert")
+
+			after := requireUserRow(t, g, u.PublicId)
+			require.Equal(t, "updated@example.com", after.Email, "the named column is written")
+			require.Equal(t, before.Active, after.Active, "an unnamed column must not change")
+			require.Equal(t, before.Name, after.Name)
+			require.Equal(t, before.Version, after.Version)
+		})
+	}
+}
