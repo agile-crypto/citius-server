@@ -11,6 +11,8 @@ package dbv2
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
+	"log/slog"
 	"sync"
 
 	"testing"
@@ -27,6 +29,26 @@ import (
 	"github.com/agile-crypto/citius-server/internal/dbv2/timestamp"
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
+
+// requireRoleRow reads a role with raw GORM, failing the test when absent.
+func requireRoleRow(t *testing.T, g *gorm.DB, id string) *Role {
+	t.Helper()
+
+	var r Role
+	require.NoError(t, g.Where("public_id = ?", id).First(&r).Error,
+		"requireRoleRow(%s): expected the row to exist", id)
+	return &r
+}
+
+// countRolesNamed counts the roles with the given primary key, for assertions
+// about a row a hook wrote.
+func countRolesNamed(t *testing.T, g *gorm.DB, publicID string) int64 {
+	t.Helper()
+
+	var n int64
+	require.NoError(t, g.Model(&Role{}).Where("public_id = ?", publicID).Count(&n).Error)
+	return n
+}
 
 // nowTimestamp stamps a proto timestamp for rows arranged through raw GORM. The
 // layer sets these columns itself on the act path; arrangement has to do it by
@@ -2022,4 +2044,1348 @@ func TestHooks_InsideTransaction_InvalidArgument(t *testing.T) {
 			})
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// §12.1, §12.2, §12.3 — validation paths (phase 2)
+// ---------------------------------------------------------------------------
+
+// recorder collects an ordered trace of the pipeline stages a write ran, which is
+// how the ordering cases assert on sequence rather than on mere invocation.
+type recorder struct{ steps []string }
+
+func (r *recorder) add(step string) { r.steps = append(r.steps, step) }
+
+// recordingUser is a [User] whose own validator records that it ran, and with
+// which core.WriteOp. It is the model half of the two-validator ordering cases:
+// only the model can show that its validator precedes the caller's.
+type recordingUser struct {
+	User
+
+	rec *recorder
+	ops []core.WriteOp
+}
+
+// VetForWrite records the invocation and the operation, then defers to the
+// embedded User's own rule so the "rejects an empty name" behaviour is unchanged.
+func (u *recordingUser) VetForWrite(ctx context.Context, op core.WriteOp) error {
+	u.rec.add("model vet")
+	u.ops = append(u.ops, op)
+	return u.User.VetForWrite(ctx, op)
+}
+
+// newRecordingUser builds a recordingUser around a fresh user.
+func newRecordingUser(name string, rec *recorder) *recordingUser {
+	return &recordingUser{User: *newUser(name, "admin"), rec: rec}
+}
+
+// 10.16 — outside a transaction Now is the current statement time.
+func TestDB_Now_OutsideTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupDB(t)
+
+	before := time.Now().UTC()
+	got, err := db.Now(ctx)
+	after := time.Now().UTC()
+
+	require.NoError(t, err)
+	require.False(t, got.Before(before), "Now must not precede the call: %v < %v", got, before)
+	require.False(t, got.After(after), "Now must not follow the call: %v > %v", got, after)
+	require.Equal(t, time.UTC, got.Location(), "Now must be UTC")
+}
+
+// 12.1.6 — the model's own validator is invoked with core.OpCreate.
+func TestCreate_VetForWrite_ReceivesOpCreate(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newRecordingUser("Alice", &recorder{})
+	require.NoError(t, db.Create(ctx, u))
+
+	require.Equal(t, []core.WriteOp{core.OpCreate}, u.ops)
+}
+
+// 12.1.8 — an alwaysInvalidUser is rejected by its own validator, and accepted
+// once WithSkipVetForWrite bypasses it.
+func TestCreate_WithSkipVetForWrite(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	invalid := &alwaysInvalidUser{User: *newUser("Alice", "admin")}
+
+	err := db.Create(ctx, invalid)
+	require.Error(t, err, "the model's validator must reject by default")
+	require.Zero(t, countUserRows(t, g))
+
+	require.NoError(t, db.Create(ctx, invalid, WithSkipVetForWrite()))
+	require.Equal(t, int64(1), countUserRows(t, g))
+}
+
+// 12.1.9 — the caller's validator runs and can reject.
+func TestCreate_WithVetForWrite_CallerValidator(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	refused := &vetError{msg: "caller says no"}
+	err := db.Create(ctx, newUser("Alice", "admin"),
+		WithVetForWrite(func(context.Context, core.WriteOp, any) error { return refused }))
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, refused)
+	require.Zero(t, countUserRows(t, g), "a rejected write must insert no row")
+
+	// The same validator, accepting, lets the write through — otherwise a
+	// validator that rejected everything would satisfy the first half alone.
+	var gotOp core.WriteOp
+	require.NoError(t, db.Create(ctx, newUser("Bob", "admin"),
+		WithVetForWrite(func(_ context.Context, op core.WriteOp, _ any) error {
+			gotOp = op
+			return nil
+		})))
+	require.Equal(t, core.OpCreate, gotOp)
+	require.Equal(t, int64(1), countUserRows(t, g))
+}
+
+// 12.1.10 — the model's validator runs first, then the caller's, and both run
+// when both pass.
+func TestCreate_BothValidatorsRun(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	rec := &recorder{}
+	u := newRecordingUser("Alice", rec)
+
+	require.NoError(t, db.Create(ctx, u,
+		WithVetForWrite(func(context.Context, core.WriteOp, any) error {
+			rec.add("caller vet")
+			return nil
+		})))
+
+	require.Equal(t, []string{"model vet", "caller vet"}, rec.steps)
+	require.Equal(t, int64(1), countUserRows(t, g))
+}
+
+// 12.2.13 — the validator sees core.OpUpdate.
+func TestUpdate_VetForWrite_ReceivesOpUpdate(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newRecordingUser("Alice", &recorder{})
+	require.NoError(t, db.Create(ctx, u))
+
+	var callerOp core.WriteOp
+	u.Email = "vetted@example.com"
+	require.NoError(t, db.Update(ctx, u, WithFieldMasks("email"),
+		WithVetForWrite(func(_ context.Context, op core.WriteOp, _ any) error {
+			callerOp = op
+			return nil
+		})))
+
+	require.Equal(t, []core.WriteOp{core.OpCreate, core.OpUpdate}, u.ops,
+		"the model's validator must see the operation each write actually performs")
+	require.Equal(t, core.OpUpdate, callerOp)
+}
+
+// 12.3.7 — the validator sees core.OpDelete.
+func TestDelete_VetForWrite_ReceivesOpDelete(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newRecordingUser("Alice", &recorder{})
+	require.NoError(t, db.Create(ctx, u))
+
+	var callerOp core.WriteOp
+	require.NoError(t, db.Delete(ctx, u,
+		WithVetForWrite(func(_ context.Context, op core.WriteOp, _ any) error {
+			callerOp = op
+			return nil
+		})))
+
+	require.Equal(t, []core.WriteOp{core.OpCreate, core.OpDelete}, u.ops)
+	require.Equal(t, core.OpDelete, callerOp)
+	requireUserRowGone(t, g, u.PublicId)
+}
+
+// 12.3.11 — DeleteWhere ignores hook and validation options rather than
+// rejecting them, inside a transaction as well as outside one. The single-row
+// writes reject the same options inside a transaction (12.4.11); an option a
+// method does not support is ignored, never rejected.
+func TestDeleteWhere_IgnoresHooksAndValidation(t *testing.T) {
+	ctx := context.Background()
+
+	// noisyOptions returns the three options DeleteWhere does not document, each
+	// recording its own invocation.
+	noisyOptions := func(rec *recorder) []Option {
+		return []Option{
+			WithBeforeWrite(func(context.Context, Reader, Writer, any) error {
+				rec.add("before")
+				return nil
+			}),
+			WithAfterWrite(func(context.Context, Reader, Writer, any) error {
+				rec.add("after")
+				return nil
+			}),
+			WithVetForWrite(func(context.Context, core.WriteOp, any) error {
+				rec.add("vet")
+				return nil
+			}),
+		}
+	}
+
+	t.Run("outside a transaction", func(t *testing.T) {
+		db, g := setupDB(t)
+		users, _ := mustCreateSampleUsersWithRoles(t, g)
+
+		rec := &recorder{}
+		require.NoError(t, db.DeleteWhere(ctx, &User{}, "name = ?", []any{"Alice"},
+			noisyOptions(rec)...))
+
+		require.Empty(t, rec.steps, "no hook or validator may run for a bulk delete")
+		require.Equal(t, int64(len(users)-1), countUserRows(t, g), "the delete must still happen")
+	})
+
+	t.Run("inside a transaction", func(t *testing.T) {
+		db, g := setupDB(t)
+		users, _ := mustCreateSampleUsersWithRoles(t, g)
+
+		rec := &recorder{}
+		require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			return w.DeleteWhere(ctx, &User{}, "name = ?", []any{"Alice"}, noisyOptions(rec)...)
+		}))
+
+		require.Empty(t, rec.steps)
+		require.Equal(t, int64(len(users)-1), countUserRows(t, g))
+	})
+}
+
+// ---------------------------------------------------------------------------
+// §12.4 — Hooks
+// ---------------------------------------------------------------------------
+
+// 12.4.1 — a before-write hook error fails the operation and no row is written.
+func TestBeforeWrite_AbortsWrite(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	refused := &vetError{msg: "before-write refused"}
+	u := newUser("Alice", "admin")
+
+	err := db.Create(ctx, u, WithBeforeWrite(func(context.Context, Reader, Writer, any) error {
+		return refused
+	}))
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, refused)
+	requireUserRowGone(t, g, u.PublicId)
+	require.Zero(t, countUserRows(t, g))
+}
+
+// 12.4.2 — the hook receives the model being written and non-nil handles, and
+// those handles are transaction-scoped.
+func TestBeforeWrite_ReceivesModelAndTxHandles(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+
+	var (
+		gotValue any
+		gotR     Reader
+		gotW     Writer
+	)
+	require.NoError(t, db.Create(ctx, u,
+		WithBeforeWrite(func(_ context.Context, r Reader, w Writer, value any) error {
+			gotValue, gotR, gotW = value, r, w
+			return nil
+		})))
+
+	require.Same(t, u, gotValue, "the hook must receive the model being written")
+	require.NotNil(t, gotR)
+	require.NotNil(t, gotW)
+	require.True(t, gotW.IsTx(), "the handles must be scoped to the write's transaction")
+}
+
+// 12.4.3 — a read issued from the hook sees the transaction's own uncommitted
+// state: the hook writes a row and reads it back before the write's statement has
+// run, let alone committed.
+func TestBeforeWrite_CanReadInTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+	sideEffect := newRole("written-by-hook")
+
+	seen := false
+	require.NoError(t, db.Create(ctx, u,
+		WithBeforeWrite(func(ctx context.Context, r Reader, w Writer, _ any) error {
+			if err := w.Create(ctx, sideEffect); err != nil {
+				return err
+			}
+			var found Role
+			if err := r.LookupByID(ctx, &found, sideEffect.PublicId); err != nil {
+				return err
+			}
+			require.Equal(t, sideEffect.Name, found.Name)
+			seen = true
+			return nil
+		})))
+
+	require.True(t, seen, "the hook must read back its own uncommitted write")
+	requireUserRow(t, g, u.PublicId)
+}
+
+// 12.4.4 — the after-write hook runs exactly once, after the statement.
+func TestAfterWrite_RunsOnSuccess(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+	calls := 0
+
+	require.NoError(t, db.Create(ctx, u,
+		WithAfterWrite(func(ctx context.Context, r Reader, _ Writer, _ any) error {
+			calls++
+			// The row is readable here, which places the hook after the statement.
+			var found User
+			return r.LookupByID(ctx, &found, u.PublicId)
+		})))
+
+	require.Equal(t, 1, calls)
+	requireUserRow(t, g, u.PublicId)
+}
+
+// 12.4.5 — the after-write hook does not run when the statement or an earlier
+// stage fails.
+func TestAfterWrite_NotRunOnFailure(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name  string
+		build func(t *testing.T, g *gorm.DB) (any, []Option)
+	}{
+		{"validation fails", func(t *testing.T, g *gorm.DB) (any, []Option) {
+			invalid := newUser("Alice", "admin")
+			invalid.Name = ""
+			return invalid, nil
+		}},
+		{"before-write hook fails", func(t *testing.T, g *gorm.DB) (any, []Option) {
+			return newUser("Bob", "admin"), []Option{
+				WithBeforeWrite(func(context.Context, Reader, Writer, any) error {
+					return &vetError{msg: "refused"}
+				}),
+			}
+		}},
+		{"statement fails", func(t *testing.T, g *gorm.DB) (any, []Option) {
+			// A duplicate primary key: the statement itself is what fails.
+			return mustCreateUser(t, g, newUser("Carol", "admin")), nil
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			mustCreateDefaultRoles(t, g)
+
+			value, opts := tc.build(t, g)
+			calls := 0
+			opts = append(opts, WithAfterWrite(func(context.Context, Reader, Writer, any) error {
+				calls++
+				return nil
+			}))
+
+			require.Error(t, db.Create(ctx, value, opts...))
+			require.Zero(t, calls, "the after-write hook must not run on a failed write")
+		})
+	}
+}
+
+// 12.4.6 — a row written by the hook is visible after commit: the
+// transactional-outbox property the hook exists for.
+func TestAfterWrite_CanWriteInSameTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+	sideEffect := newRole("audit-trail")
+
+	require.NoError(t, db.Create(ctx, u,
+		WithAfterWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			return w.Create(ctx, sideEffect)
+		})))
+
+	requireUserRow(t, g, u.PublicId)
+	require.Equal(t, int64(1), countRolesNamed(t, g, sideEffect.PublicId),
+		"the hook's own write must survive the commit")
+}
+
+// 12.4.7 — a hook error rolls the parent write back: neither the row nor the
+// hook's own write survives.
+func TestAfterWrite_ErrorRollsBackWrite(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	u := newUser("Alice", "admin")
+	sideEffect := newRole("audit-trail")
+	refused := &vetError{msg: "after-write refused"}
+
+	err := db.Create(ctx, u,
+		WithAfterWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			if err := w.Create(ctx, sideEffect); err != nil {
+				return err
+			}
+			return refused
+		}))
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, refused)
+	requireUserRowGone(t, g, u.PublicId)
+	require.Zero(t, countRolesNamed(t, g, sideEffect.PublicId),
+		"the hook's own write must roll back with the parent")
+}
+
+// 12.4.8 — both hooks fire for each of Create, Update and Delete.
+func TestHooks_AppliedToAllSingleRowWrites(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		act  func(t *testing.T, db *DB, g *gorm.DB, opts ...Option) error
+	}{
+		{"Create", func(t *testing.T, db *DB, g *gorm.DB, opts ...Option) error {
+			mustCreateDefaultRoles(t, g)
+			return db.Create(ctx, newUser("Alice", "admin"), opts...)
+		}},
+		{"Update", func(t *testing.T, db *DB, g *gorm.DB, opts ...Option) error {
+			users, _ := mustCreateSampleUsersWithRoles(t, g)
+			users[0].Email = "hooked@example.com"
+			return db.Update(ctx, users[0], append(opts, WithFieldMasks("email"))...)
+		}},
+		{"Delete", func(t *testing.T, db *DB, g *gorm.DB, opts ...Option) error {
+			users, _ := mustCreateSampleUsersWithRoles(t, g)
+			return db.Delete(ctx, users[0], opts...)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			rec := &recorder{}
+
+			require.NoError(t, tc.act(t, db, g,
+				WithBeforeWrite(func(context.Context, Reader, Writer, any) error {
+					rec.add("before")
+					return nil
+				}),
+				WithAfterWrite(func(context.Context, Reader, Writer, any) error {
+					rec.add("after")
+					return nil
+				})))
+
+			require.Equal(t, []string{"before", "after"}, rec.steps)
+		})
+	}
+}
+
+// 12.1.14 — with every hook registered on a successful insert the recorded order
+// is before → vet → statement → after.
+//
+// The statement's place in the sequence is observed rather than announced: the
+// row is readable from the after-hook and was not from the before-hook.
+func TestCreate_HookOrder(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	rec := &recorder{}
+	u := newRecordingUser("Alice", rec)
+
+	require.NoError(t, db.Create(ctx, u,
+		WithBeforeWrite(func(ctx context.Context, r Reader, _ Writer, _ any) error {
+			var found User
+			require.Error(t, r.LookupByID(ctx, &found, u.PublicId),
+				"the statement must not have run yet")
+			rec.add("before")
+			return nil
+		}),
+		WithVetForWrite(func(context.Context, core.WriteOp, any) error {
+			rec.add("caller vet")
+			return nil
+		}),
+		WithAfterWrite(func(ctx context.Context, r Reader, _ Writer, _ any) error {
+			var found User
+			if err := r.LookupByID(ctx, &found, u.PublicId); err != nil {
+				return err
+			}
+			rec.add("statement")
+			rec.add("after")
+			return nil
+		})))
+
+	require.Equal(t, []string{"before", "model vet", "caller vet", "statement", "after"}, rec.steps)
+}
+
+// ---------------------------------------------------------------------------
+// §13 — Transactions (phase 2)
+// ---------------------------------------------------------------------------
+
+// userExists reports, with raw GORM, whether a user row is present.
+func userExists(t *testing.T, g *gorm.DB, id string) bool {
+	t.Helper()
+
+	var n int64
+	require.NoError(t, g.Model(&User{}).Where("public_id = ?", id).Count(&n).Error)
+	return n > 0
+}
+
+// 13.6 — the handler's Writer is transaction-scoped. IsTx lives on Writer, not
+// Reader, so the handler's Reader is not asked — a fact the compiler enforces.
+func TestDoTx_HandlerHandlesAreTransactionScoped(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupDB(t)
+
+	require.False(t, db.IsTx(), "the outer handle is not transaction-scoped")
+
+	require.NoError(t, db.DoTx(ctx, func(_ context.Context, r Reader, w Writer) error {
+		require.True(t, w.IsTx(), "the handler's Writer must report a transaction")
+		require.NotNil(t, r)
+
+		// Reader has no IsTx: the assertion is that this does not compile as a
+		// Reader method, which is why the check reads through Writer alone.
+		_, hasIsTx := any(r).(interface{ IsTx() bool })
+		require.True(t, hasIsTx,
+			"the concrete handle happens to have IsTx; the interface deliberately does not expose it")
+		return nil
+	}))
+}
+
+// 13.16 — an inner DoTx on a tx-scoped handle joins: an inner error rolls the
+// whole outer unit of work back.
+func TestDoTx_Nested_JoinsOuterByDefault(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	outer, inner := newUser("Outer", "admin"), newUser("Inner", "admin")
+	refused := &vetError{msg: "inner fails"}
+
+	err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		if err := w.Create(ctx, outer); err != nil {
+			return err
+		}
+		return w.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			if err := w.Create(ctx, inner); err != nil {
+				return err
+			}
+			return refused
+		})
+	})
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, refused)
+	require.False(t, userExists(t, g, outer.PublicId), "the outer write must roll back too")
+	require.False(t, userExists(t, g, inner.PublicId))
+}
+
+// 13.17 — a joined inner DoTx never retries, even with a retryable error and a
+// generous limit: replaying the inner body would not replay the outer's earlier
+// statements.
+func TestDoTx_Nested_JoinDoesNotRetry(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	attempts := 0
+	err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		return w.DoTx(ctx, func(context.Context, Reader, Writer) error {
+			attempts++
+			return retryableErr()
+		}, WithRetryLimit(5), WithBackoff(ConstBackoff{}))
+	}, WithRetryLimit(0), WithBackoff(ConstBackoff{}))
+
+	require.Error(t, err)
+	require.Equal(t, 1, attempts, "a joined inner DoTx must run its handler exactly once")
+}
+
+// 13.18 — with WithNestedTransaction an inner failure rolls back only the inner
+// writes; the outer transaction commits its own.
+func TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	outer, inner := newUser("Outer", "admin"), newUser("Inner", "admin")
+	refused := &vetError{msg: "inner fails"}
+
+	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		if err := w.Create(ctx, outer); err != nil {
+			return err
+		}
+
+		innerErr := w.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			if err := w.Create(ctx, inner); err != nil {
+				return err
+			}
+			return refused
+		}, WithNestedTransaction(), WithRetryLimit(0), WithBackoff(ConstBackoff{}))
+
+		// The caller absorbs the inner failure and carries on: the point of the
+		// option.
+		require.Error(t, innerErr)
+		require.ErrorIs(t, innerErr, refused)
+		return nil
+	}))
+
+	require.True(t, userExists(t, g, outer.PublicId), "the outer write must commit")
+	require.False(t, userExists(t, g, inner.PublicId),
+		"the inner write must be rolled back to the savepoint")
+}
+
+// 13.19 — a successful nested transaction's writes are visible after the outer
+// commit, and vanish if the outer rolls back.
+func TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter(t *testing.T) {
+	ctx := context.Background()
+
+	nest := func(t *testing.T, db *DB, outer, inner *User, outerErr error) error {
+		return db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			if err := w.Create(ctx, outer); err != nil {
+				return err
+			}
+			if err := w.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+				return w.Create(ctx, inner)
+			}, WithNestedTransaction()); err != nil {
+				return err
+			}
+			return outerErr
+		}, WithRetryLimit(0), WithBackoff(ConstBackoff{}))
+	}
+
+	t.Run("outer commits", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		outer, inner := newUser("Outer", "admin"), newUser("Inner", "admin")
+
+		require.NoError(t, nest(t, db, outer, inner, nil))
+
+		require.True(t, userExists(t, g, outer.PublicId))
+		require.True(t, userExists(t, g, inner.PublicId),
+			"a released savepoint's writes commit with the outer transaction")
+	})
+
+	t.Run("outer rolls back", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		outer, inner := newUser("Outer", "admin"), newUser("Inner", "admin")
+
+		require.Error(t, nest(t, db, outer, inner, &vetError{msg: "outer fails"}))
+
+		require.False(t, userExists(t, g, outer.PublicId))
+		require.False(t, userExists(t, g, inner.PublicId),
+			"a successful savepoint does not survive the outer rollback")
+	})
+}
+
+// 13.20 — on a non-tx handle the option changes nothing: a normal transaction is
+// opened, committing on success and rolling back on error.
+func TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("commits", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		u := newUser("Alice", "admin")
+
+		require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			require.True(t, w.IsTx(), "a real transaction must be opened")
+			return w.Create(ctx, u)
+		}, WithNestedTransaction()))
+
+		require.True(t, userExists(t, g, u.PublicId))
+	})
+
+	t.Run("rolls back", func(t *testing.T) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		u := newUser("Alice", "admin")
+
+		require.Error(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			if err := w.Create(ctx, u); err != nil {
+				return err
+			}
+			return &vetError{msg: "fails"}
+		}, WithNestedTransaction(), WithRetryLimit(0)))
+
+		require.False(t, userExists(t, g, u.PublicId))
+	})
+}
+
+// 13.21 — every write method is refused inside a read-only transaction.
+//
+// PostgreSQL would refuse them server-side; SQLite's driver accepts a read-only
+// transaction and then executes writes in it, so the guarantee has to be the
+// layer's on every dialect.
+func TestDoTx_WithReadOnly_RejectsWrites(t *testing.T) {
+	ctx := context.Background()
+
+	writes := []struct {
+		name string
+		act  func(ctx context.Context, w Writer, seeded *User) error
+	}{
+		{"Create", func(ctx context.Context, w Writer, _ *User) error {
+			return w.Create(ctx, newUser("Alice", "admin"))
+		}},
+		{"Update", func(ctx context.Context, w Writer, seeded *User) error {
+			seeded.Email = "changed@example.com"
+			return w.Update(ctx, seeded, WithFieldMasks("email"))
+		}},
+		{"Delete", func(ctx context.Context, w Writer, seeded *User) error {
+			return w.Delete(ctx, seeded)
+		}},
+		{"DeleteWhere", func(ctx context.Context, w Writer, _ *User) error {
+			return w.DeleteWhere(ctx, &User{}, "1 = 1", nil)
+		}},
+		{"Exec", func(ctx context.Context, w Writer, _ *User) error {
+			return w.Exec(ctx, "DELETE FROM users WHERE 1 = 1", nil)
+		}},
+	}
+
+	for _, tc := range writes {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			users, _ := mustCreateSampleUsersWithRoles(t, g)
+			before := countUserRows(t, g)
+
+			err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+				return tc.act(ctx, w, users[0])
+			}, WithReadOnly(), WithRetryLimit(0))
+
+			require.Error(t, err)
+			require.True(t, errors.IsInvalidArgument(err), "want invalid argument, got %v", err)
+			require.Equal(t, before, countUserRows(t, g), "no write may reach the database")
+		})
+	}
+
+	// A read in the same transaction still works: the guard rejects mutations, not
+	// the transaction itself.
+	t.Run("reads still work", func(t *testing.T) {
+		db, g := setupDB(t)
+		users, _ := mustCreateSampleUsersWithRoles(t, g)
+
+		require.NoError(t, db.DoTx(ctx, func(ctx context.Context, r Reader, _ Writer) error {
+			var found User
+			return r.LookupByID(ctx, &found, users[0].PublicId)
+		}, WithReadOnly()))
+	})
+}
+
+// 13.24 — Now is stable within one transaction and advances between them. The
+// sleeps are what make "stable" mean something: without them a per-statement
+// clock would be indistinguishable from a per-transaction one.
+func TestDoTx_Now_StableWithinTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupDB(t)
+
+	var first, second time.Time
+
+	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		got, err := w.Now(ctx)
+		if err != nil {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+
+		again, err := w.Now(ctx)
+		if err != nil {
+			return err
+		}
+		require.Equal(t, got, again, "Now must not move within a transaction")
+
+		first = got
+		return nil
+	}))
+
+	time.Sleep(20 * time.Millisecond)
+
+	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		got, err := w.Now(ctx)
+		if err != nil {
+			return err
+		}
+		second = got
+		return nil
+	}))
+
+	require.True(t, second.After(first),
+		"the next transaction's timestamp must be later: %v then %v", first, second)
+}
+
+// 13.25 — rows written together share one timestamp, and an update takes the
+// transaction's time while leaving create_time alone.
+func TestDoTx_MultipleAtomicTimestamps(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	// Arrange a user in an earlier transaction, so its create_time is definitely
+	// older than the transaction under test.
+	existing := newUser("Alice", "admin")
+	require.NoError(t, db.Create(ctx, existing))
+	createdAt := requireUserRow(t, g, existing.PublicId).CreateTime.AsTime()
+
+	time.Sleep(5 * time.Millisecond)
+
+	role := newRole("new-role")
+	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		if err := w.Create(ctx, role); err != nil {
+			return err
+		}
+		existing.RoleId = role.PublicId
+		return w.Update(ctx, existing, WithFieldMasks("role_id"))
+	}))
+
+	roleRow := requireRoleRow(t, g, role.PublicId)
+	userRow := requireUserRow(t, g, existing.PublicId)
+
+	require.Equal(t, roleRow.CreateTime.AsTime(), roleRow.UpdateTime.AsTime(),
+		"a created row's timestamps are equal")
+	require.Equal(t, createdAt, userRow.CreateTime.AsTime(),
+		"an update must leave create_time alone")
+	require.Equal(t, roleRow.CreateTime.AsTime(), userRow.UpdateTime.AsTime(),
+		"every row touched by one transaction carries that transaction's timestamp")
+}
+
+// 13.26 — across successive transactions: within one, every created row shares a
+// timestamp and every updated row shares an update_time; between them, the
+// timestamps advance.
+func TestDoTx_MultipleTxTimestamps(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	carried := newUser("Carried", "admin")
+	require.NoError(t, db.Create(ctx, carried))
+
+	const rounds = 4
+	var previous time.Time
+
+	for round := 0; round < rounds; round++ {
+		first := newUser(fmt.Sprintf("First-%d", round), "admin")
+		second := newUser(fmt.Sprintf("Second-%d", round), "admin")
+		role := newRole(fmt.Sprintf("role-%d", round))
+
+		require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			for _, v := range []any{first, second, role} {
+				if err := w.Create(ctx, v); err != nil {
+					return err
+				}
+			}
+			carried.Email = fmt.Sprintf("round-%d@example.com", round)
+			return w.Update(ctx, carried, WithFieldMasks("email"))
+		}))
+
+		// Every row created in this transaction carries the same instant.
+		ts := requireUserRow(t, g, first.PublicId).CreateTime.AsTime()
+		for _, id := range []string{second.PublicId} {
+			row := requireUserRow(t, g, id)
+			require.Equal(t, ts, row.CreateTime.AsTime(), "round %d: create_time", round)
+			require.Equal(t, ts, row.UpdateTime.AsTime(), "round %d: update_time", round)
+		}
+		roleRow := requireRoleRow(t, g, role.PublicId)
+		require.Equal(t, ts, roleRow.CreateTime.AsTime(), "round %d: the role shares it too", round)
+
+		// The row updated in the same transaction carries it as its update_time.
+		require.Equal(t, ts, requireUserRow(t, g, carried.PublicId).UpdateTime.AsTime(),
+			"round %d: an updated row takes the transaction's timestamp", round)
+
+		if round > 0 {
+			require.True(t, ts.After(previous),
+				"round %d: a later transaction must carry a later timestamp (%v then %v)",
+				round, previous, ts)
+		}
+		previous = ts
+
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// 13.27 — SQLite accepts only the levels it actually provides; the rest fail with
+// CodeNotImplemented before any BEGIN, rather than being accepted and ignored.
+func TestDoTx_UnsupportedIsolation_NotImplemented(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name      string
+		level     IsolationLevel
+		supported bool
+	}{
+		{"IsolationDefault", IsolationDefault, true},
+		{"IsolationSerializable", IsolationSerializable, true},
+		{"IsolationReadCommitted", IsolationReadCommitted, false},
+		{"IsolationRepeatableRead", IsolationRepeatableRead, false},
+		{"IsolationReadOnlyDeferrable", IsolationReadOnlyDeferrable, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := setupDB(t)
+			mustCreateDefaultRoles(t, g)
+
+			ran := false
+			u := newUser("Alice", "admin")
+			err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+				ran = true
+				return w.Create(ctx, u)
+			}, WithTxIsolation(tc.level), WithRetryLimit(0))
+
+			if tc.supported {
+				require.NoError(t, err)
+				require.True(t, ran)
+				require.True(t, userExists(t, g, u.PublicId))
+				return
+			}
+
+			require.Error(t, err)
+			require.True(t, errors.IsNotImplemented(err), "want not implemented, got %v", err)
+			require.False(t, ran, "the handler must not run")
+			require.Zero(t, countUserRows(t, g), "no transaction may have been opened")
+		})
+	}
+}
+
+// 13.29 — a rollback that itself fails is logged, since GORM's Transaction
+// discards that error and a failed rollback leaves the connection in an
+// indeterminate state.
+func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
+	ctx := context.Background()
+	buf := captureLogs(t, slog.LevelDebug)
+	db, g := setupDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	refused := &vetError{msg: "handler fails"}
+
+	err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		if err := w.Create(ctx, newUser("Alice", "admin")); err != nil {
+			return err
+		}
+		// Close the pool underneath the open transaction, so the rollback the
+		// handler's error triggers cannot succeed.
+		sqlDB, err := db.underlying.DB()
+		require.NoError(t, err)
+		require.NoError(t, sqlDB.Close())
+		return refused
+	}, WithRetryLimit(0), WithBackoff(ConstBackoff{}))
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, refused, "the caller still receives the handler's own error")
+	require.Contains(t, buf.String(), LogMsgRollbackFailed,
+		"a failed rollback must be logged: it is the only place that error survives")
+}
+
+// ---------------------------------------------------------------------------
+// §13 — PostgreSQL-only transaction semantics
+// ---------------------------------------------------------------------------
+//
+// These run only under POSTGRES=1, against the server described by PGHOST,
+// PGPORT, PGUSER, PGPASSWORD and PGDATABASE. They assert semantics SQLite does
+// not implement, and would silently pass for the wrong reason there.
+
+// showSetting reads a session setting through the layer's own Reader, so the
+// value observed is the one in force for the transaction under test.
+func showSetting(t *testing.T, ctx context.Context, r Reader, name string) string {
+	t.Helper()
+
+	var value string
+	require.NoError(t, r.Query(ctx, &value, "SHOW "+name, nil))
+	return value
+}
+
+// 13.22 [PG] — the requested isolation level is in effect, and is already in
+// effect for the transaction's first statement.
+func TestDoTx_WithTxIsolation_Applied(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name  string
+		level IsolationLevel
+		want  string
+	}{
+		{"IsolationDefault", IsolationDefault, "read committed"},
+		{"IsolationReadCommitted", IsolationReadCommitted, "read committed"},
+		{"IsolationRepeatableRead", IsolationRepeatableRead, "repeatable read"},
+		{"IsolationSerializable", IsolationSerializable, "serializable"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := setupPostgresDB(t)
+
+			require.NoError(t, db.DoTx(ctx, func(ctx context.Context, r Reader, _ Writer) error {
+				// The very first statement of the transaction already sees the
+				// requested level: that is what "before the first statement" means.
+				require.Equal(t, tc.want, showSetting(t, ctx, r, "transaction_isolation"))
+				return nil
+			}, WithTxIsolation(tc.level)))
+		})
+	}
+}
+
+// 13.23 [PG] — two concurrent serializable transactions produce a 40001 that the
+// retry loop resolves.
+//
+// The shape is classic write skew: each transaction reads the row the other will
+// write. Neither statement blocks, so the conflict surfaces only at commit, where
+// PostgreSQL aborts one with a serialization failure — the error the loop is
+// meant to absorb.
+func TestDoTx_Serializable_RetriesOn40001(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupPostgresDB(t)
+	mustCreateDefaultRoles(t, g)
+
+	rows := []*User{
+		mustCreateUser(t, g, newUser("Alice", "admin")),
+		mustCreateUser(t, g, newUser("Bob", "admin")),
+	}
+
+	// Each goroutine closes its own channel once its read is done and waits for
+	// the other's, so both reads precede both writes. Only the first attempt
+	// synchronizes: a retry has no peer left to wait for.
+	read := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+
+	var (
+		wg       sync.WaitGroup
+		errs     [2]error
+		attempts [2]int
+	)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			mine, theirs := rows[i], rows[1-i]
+			errs[i] = db.DoTx(ctx, func(ctx context.Context, r Reader, w Writer) error {
+				attempts[i]++
+
+				var other User
+				if err := r.LookupByID(ctx, &other, theirs.PublicId); err != nil {
+					return err
+				}
+
+				if attempts[i] == 1 {
+					close(read[i])
+					<-read[1-i]
+				}
+
+				update := &User{User: proto.Clone(mine.User).(*testhelper.User)}
+				update.Email = fmt.Sprintf("skew-%d@example.com", i)
+				return w.Update(ctx, update, WithFieldMasks("email"))
+			},
+				WithTxIsolation(IsolationSerializable),
+				WithRetryLimit(5),
+				WithBackoff(ConstBackoff{Wait: 5 * time.Millisecond}))
+		}(i)
+	}
+	wg.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.Greater(t, attempts[0]+attempts[1], 2,
+		"one transaction must have been aborted and retried, got %d and %d attempts",
+		attempts[0], attempts[1])
+
+	for i, u := range rows {
+		require.Equal(t, fmt.Sprintf("skew-%d@example.com", i),
+			requireUserRow(t, g, u.PublicId).Email, "both writes must land")
+	}
+}
+
+// 13.28 [PG] — IsolationReadOnlyDeferrable puts the transaction in SERIALIZABLE
+// READ ONLY DEFERRABLE.
+//
+// database/sql can express the isolation level and the read-only flag but not
+// DEFERRABLE, so the layer emits SET TRANSACTION itself before the first
+// statement; without it the level silently degrades to plain SERIALIZABLE.
+func TestDoTx_ReadOnlyDeferrable_SetsDeferrable(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupPostgresDB(t)
+
+	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, r Reader, _ Writer) error {
+		require.Equal(t, "serializable", showSetting(t, ctx, r, "transaction_isolation"))
+		require.Equal(t, "on", showSetting(t, ctx, r, "transaction_read_only"),
+			"read-only is implied by the level and must not need requesting")
+		require.Equal(t, "on", showSetting(t, ctx, r, "transaction_deferrable"))
+		return nil
+	}, WithTxIsolation(IsolationReadOnlyDeferrable)))
+}
+
+// ---------------------------------------------------------------------------
+// §12.1, §12.2, §12.3 — a hooked write is all-or-nothing
+// ---------------------------------------------------------------------------
+//
+// §12.4 shows that each hook runs, and that a hook error rolls the statement
+// back. What it does not show is the property a caller actually relies on: the
+// before-hook's write, the statement, and the after-hook's write are one unit.
+// The three tests below drive that from every side — a failure at each of the
+// three stages leaves *nothing* behind, and success leaves all three effects.
+//
+// Each hook writes a row of its own rather than merely returning, so a rollback
+// that spared the hooks' writes would be caught: "no row was written" is a
+// stronger claim than "the hook returned an error".
+
+// hookRow is a row a hook writes, named so a failure says which stage it came
+// from.
+func hookRow(stage string) *Role { return newRole("written-by-" + stage) }
+
+// rollbackHooks returns the two hook options used by the all-or-nothing tests.
+// Each hook writes its row first and only then returns its (possibly nil) error,
+// so the rollback has something of the hook's own to undo.
+func rollbackHooks(before, after *Role, beforeErr, afterErr error, ran *recorder) []Option {
+	return []Option{
+		WithBeforeWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			ran.add("before")
+			if err := w.Create(ctx, before); err != nil {
+				return err
+			}
+			return beforeErr
+		}),
+		WithAfterWrite(func(ctx context.Context, _ Reader, w Writer, _ any) error {
+			ran.add("after")
+			if err := w.Create(ctx, after); err != nil {
+				return err
+			}
+			return afterErr
+		}),
+	}
+}
+
+// requireHookRowsGone asserts that neither hook's row survived.
+func requireHookRowsGone(t *testing.T, g *gorm.DB, before, after *Role) {
+	t.Helper()
+
+	require.Zero(t, countRolesNamed(t, g, before.PublicId),
+		"the before-write hook's own row must be rolled back")
+	require.Zero(t, countRolesNamed(t, g, after.PublicId),
+		"the after-write hook's own row must be rolled back")
+}
+
+// 12.1.18 — Create with both hooks is atomic: a failure at any stage leaves no
+// trace of any of the three writes, and success leaves all three.
+func TestCreate_WithHook_ErrorRollsBackAllWrite(t *testing.T) {
+	ctx := context.Background()
+	refused := &vetError{msg: "hook refused"}
+
+	// arrange returns a database seeded with the roles, the user the statement
+	// will insert, and the two rows the hooks write.
+	arrange := func(t *testing.T) (*DB, *gorm.DB, *User, *Role, *Role) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		return db, g, newUser("Alice", "admin"), hookRow("before"), hookRow("after")
+	}
+
+	t.Run("before-write hook fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		err := db.Create(ctx, u, rollbackHooks(before, after, refused, nil, ran)...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before"}, ran.steps, "the after-write hook must not run")
+		require.False(t, userExists(t, g, u.PublicId), "the row must not be inserted")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("the write fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		// A duplicate primary key: the statement itself is what fails.
+		seeded := mustCreateUser(t, g, newUser("Alice", "admin"))
+		u.PublicId = seeded.PublicId
+		u.Email = "duplicate@example.com"
+
+		err := db.Create(ctx, u, rollbackHooks(before, after, nil, nil, ran)...)
+
+		require.Error(t, err)
+		require.True(t, errors.IsAlreadyExists(err), "want already-exists, got %v", err)
+		require.Equal(t, []string{"before"}, ran.steps, "the after-write hook must not run")
+		require.Equal(t, seeded.Email, requireUserRow(t, g, seeded.PublicId).Email,
+			"the existing row must be untouched")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("after-write hook fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		err := db.Create(ctx, u, rollbackHooks(before, after, nil, refused, ran)...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.False(t, userExists(t, g, u.PublicId),
+			"the statement's own row must be rolled back by the hook's failure")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("all succeed", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		require.NoError(t, db.Create(ctx, u, rollbackHooks(before, after, nil, nil, ran)...))
+
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.True(t, userExists(t, g, u.PublicId))
+		require.Equal(t, int64(1), countRolesNamed(t, g, before.PublicId))
+		require.Equal(t, int64(1), countRolesNamed(t, g, after.PublicId))
+	})
+}
+
+// 12.2.17 — the Update counterpart of 12.1.18.
+func TestUpdate_WithHook_ErrorRollsBackAllWrite(t *testing.T) {
+	ctx := context.Background()
+	refused := &vetError{msg: "hook refused"}
+
+	const updatedEmail = "updated@example.com"
+
+	// arrange seeds one user to update, and returns it with its original email so
+	// "unchanged" is checkable.
+	arrange := func(t *testing.T) (*DB, *gorm.DB, *User, string, *Role, *Role) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		u := mustCreateUser(t, g, newUser("Alice", "admin"))
+		original := u.Email
+		u.Email = updatedEmail
+		return db, g, u, original, hookRow("before"), hookRow("after")
+	}
+
+	t.Run("before-write hook fails", func(t *testing.T) {
+		db, g, u, original, before, after := arrange(t)
+		ran := &recorder{}
+
+		opts := append(rollbackHooks(before, after, refused, nil, ran), WithFieldMasks("email"))
+		err := db.Update(ctx, u, opts...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before"}, ran.steps)
+		require.Equal(t, original, requireUserRow(t, g, u.PublicId).Email, "the row must be unchanged")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("the write fails", func(t *testing.T) {
+		db, g, u, original, before, after := arrange(t)
+		ran := &recorder{}
+
+		// A stale version guard: the statement matches no row.
+		stale := u.Version + 7
+		opts := append(rollbackHooks(before, after, nil, nil, ran),
+			WithFieldMasks("email"), WithVersion(&stale))
+		err := db.Update(ctx, u, opts...)
+
+		require.Error(t, err)
+		require.True(t, errors.IsStaleVersion(err), "want stale version, got %v", err)
+		require.Equal(t, []string{"before"}, ran.steps, "the after-write hook must not run")
+		require.Equal(t, original, requireUserRow(t, g, u.PublicId).Email)
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("after-write hook fails", func(t *testing.T) {
+		db, g, u, original, before, after := arrange(t)
+		ran := &recorder{}
+
+		opts := append(rollbackHooks(before, after, nil, refused, ran), WithFieldMasks("email"))
+		err := db.Update(ctx, u, opts...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.Equal(t, original, requireUserRow(t, g, u.PublicId).Email,
+			"the update must be rolled back by the hook's failure")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("all succeed", func(t *testing.T) {
+		db, g, u, _, before, after := arrange(t)
+		ran := &recorder{}
+
+		opts := append(rollbackHooks(before, after, nil, nil, ran), WithFieldMasks("email"))
+		require.NoError(t, db.Update(ctx, u, opts...))
+
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.Equal(t, updatedEmail, requireUserRow(t, g, u.PublicId).Email)
+		require.Equal(t, int64(1), countRolesNamed(t, g, before.PublicId))
+		require.Equal(t, int64(1), countRolesNamed(t, g, after.PublicId))
+	})
+}
+
+// 12.3.14 — the Delete counterpart of 12.1.18.
+func TestDelete_WithHook_ErrorRollsBackAllWrite(t *testing.T) {
+	ctx := context.Background()
+	refused := &vetError{msg: "hook refused"}
+
+	arrange := func(t *testing.T) (*DB, *gorm.DB, *User, *Role, *Role) {
+		db, g := setupDB(t)
+		mustCreateDefaultRoles(t, g)
+		u := mustCreateUser(t, g, newUser("Alice", "admin"))
+		return db, g, u, hookRow("before"), hookRow("after")
+	}
+
+	t.Run("before-write hook fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		err := db.Delete(ctx, u, rollbackHooks(before, after, refused, nil, ran)...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before"}, ran.steps)
+		require.True(t, userExists(t, g, u.PublicId), "the row must survive")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("the write fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		stale := u.Version + 7
+		opts := append(rollbackHooks(before, after, nil, nil, ran), WithVersion(&stale))
+		err := db.Delete(ctx, u, opts...)
+
+		require.Error(t, err)
+		require.True(t, errors.IsStaleVersion(err), "want stale version, got %v", err)
+		require.Equal(t, []string{"before"}, ran.steps, "the after-write hook must not run")
+		require.True(t, userExists(t, g, u.PublicId))
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("after-write hook fails", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		err := db.Delete(ctx, u, rollbackHooks(before, after, nil, refused, ran)...)
+
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.True(t, userExists(t, g, u.PublicId),
+			"the delete must be rolled back by the hook's failure")
+		requireHookRowsGone(t, g, before, after)
+	})
+
+	t.Run("all succeed", func(t *testing.T) {
+		db, g, u, before, after := arrange(t)
+		ran := &recorder{}
+
+		require.NoError(t, db.Delete(ctx, u, rollbackHooks(before, after, nil, nil, ran)...))
+
+		require.Equal(t, []string{"before", "after"}, ran.steps)
+		require.False(t, userExists(t, g, u.PublicId))
+		require.Equal(t, int64(1), countRolesNamed(t, g, before.PublicId))
+		require.Equal(t, int64(1), countRolesNamed(t, g, after.PublicId))
+	})
 }

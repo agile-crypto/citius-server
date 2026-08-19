@@ -354,7 +354,7 @@ Uses `captureLogs` and asserts on the JSON records.
 | 10.13 | `TestDB_Escape_PropagatesError` | A sentinel error from `fn` is returned and remains matchable with `errors.Is`. | P0 [IMPLEMENTED] |
 | 10.14 | `TestDB_Escape_HandleIsUsable` | A query issued on the escaped handle returns real rows, confirming it is the live handle rather than a fresh session. | P0 [IMPLEMENTED] |
 | 10.15 | `TestDB_IsTx_FalseOutsideTransaction` | A plain handle reports false. | P0 [IMPLEMENTED] |
-| 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now().UTC()`. | P2 |
+| 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now().UTC()`. | P2 [IMPLEMENTED] |
 | 10.17 | `TestNew_WithReadReplicas_RegistersResolver` **[PG]** | With replicas configured, a read is served by a replica and a write by the primary. | P5 |
 
 ---
@@ -432,18 +432,19 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.1.3 | `TestCreate_NilValue_InvalidArgument` | Rejected without a panic. | P0 [IMPLEMENTED] |
 | 12.1.4 | `TestCreate_WithTableName` | The row lands in the alternate table and the model's own table stays empty. | P0 [IMPLEMENTED] |
 | 12.1.5 | `TestCreate_VetForWrite_Rejects` | A `User` with an empty name is rejected with an error and no row is inserted. | P0 [IMPLEMENTED] |
-| 12.1.6 | `TestCreate_VetForWrite_ReceivesOpCreate` | The model's validator is invoked with `core.OpCreate`. | P2 |
+| 12.1.6 | `TestCreate_VetForWrite_ReceivesOpCreate` | The model's validator is invoked with `core.OpCreate`. | P2 [IMPLEMENTED] |
 | 12.1.7 | `TestCreate_ModelWithoutValidator_Succeeds` | A `Role`, which implements no validator, inserts normally. | P0 [IMPLEMENTED] |
-| 12.1.8 | `TestCreate_WithSkipVetForWrite` | An `alwaysInvalidUser` fails without the option and succeeds with it. | P2 |
-| 12.1.9 | `TestCreate_WithVetForWrite_CallerValidator` | The caller's validator runs and can reject. | P2 |
-| 12.1.10 | `TestCreate_BothValidatorsRun` | Model validator then caller validator, in that order, both invoked when both pass. | P2 |
+| 12.1.8 | `TestCreate_WithSkipVetForWrite` | An `alwaysInvalidUser` fails without the option and succeeds with it. | P2 [IMPLEMENTED] |
+| 12.1.9 | `TestCreate_WithVetForWrite_CallerValidator` | The caller's validator runs and can reject. | P2 [IMPLEMENTED] |
+| 12.1.10 | `TestCreate_BothValidatorsRun` | Model validator then caller validator, in that order, both invoked when both pass. | P2 [IMPLEMENTED] |
 | 12.1.11 | `TestCreate_WithReturnRowsAffected` | Reports 1 on success. | P1 [IMPLEMENTED] |
 | 12.1.12 | `TestCreate_WithOnConflict_DoNothing` | A duplicate insert succeeds, reports 0 rows affected, and leaves the original row unchanged. Run against both conflict targets a repository uses: the primary key, and a composite unique index. | P1 [IMPLEMENTED] |
 | 12.1.13 | `TestCreate_WithOnConflict_DoUpdate` | A duplicate insert updates the named columns and no others. Same two conflict targets as 12.1.12. | P1 [IMPLEMENTED] |
-| 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 |
+| 12.1.14 | `TestCreate_HookOrder` | With all hooks registered on a successful insert, the recorded order is before → vet → statement → after. | P2 [IMPLEMENTED] |
 | 12.1.15 | `TestCreate_SetsCreateAndUpdateTimeConsistently` | Creates rows one after the other (with multiple calls to Create()), checks that every row has "create_time" and "update_time" set and equal, and verifies that the timestamps follow creation order. | P1 [IMPLEMENTED] |
 | 12.1.16 | `TestCreate_Oplogs` **TBD** | Testsuites for creating with oplogs | P3 |
 | 12.1.17 | `TestCreate_WithHook_SharesTransactionTimestamp` | A `Create` carrying a write hook, issued outside any caller transaction, runs in a transaction the layer opens itself: the created row and a row the hook writes share one `create_time`, and the row's `create_time` equals its `update_time`. Guards the case where the statement takes its timestamp from the enclosing handle instead of the transaction's. | P2 [IMPLEMENTED] |
+| 12.1.18 | `TestCreate_WithHook_ErrorRollsBackAllWrite` | The before-write hook creates a row, the statement inserts a row (failing on a duplicate primary key), and the after-write hook creates another row. Four subtests: a failure in the before-write hook, in the statement, and in the after-write hook each leave **none** of the three effects behind — including the hooks' own rows, so a rollback that spared them would be caught; when all three succeed, all three effects are visible. Each hook writes its row *before* returning its error, so the rollback has something of the hook's own to undo. | P2 [IMPLEMENTED] |
 
 
 ### 12.2 `Update`
@@ -462,10 +463,11 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.2.10 | `TestUpdate_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. Define a custom model with a different version column. | P1 [IMPLEMENTED] |
 | 12.2.11 | `TestUpdate_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 [IMPLEMENTED] |
 | 12.2.12 | `TestUpdate_WithWhereClause_Guard` | An arbitrary guard predicate that fails leaves the row unchanged. | P1 [IMPLEMENTED] |
-| 12.2.13 | `TestUpdate_VetForWrite_ReceivesOpUpdate` | The validator sees `core.OpUpdate`. | P2 |
+| 12.2.13 | `TestUpdate_VetForWrite_ReceivesOpUpdate` | The validator sees `core.OpUpdate`. | P2 [IMPLEMENTED] |
 | 12.2.14 | `TestUpdate_ConcurrentVersionGuard_OneWinner` | Two goroutines read the same version and update concurrently: exactly one succeeds, the other gets `IsStaleVersion`. Run with `-race`. | P1 [IMPLEMENTED] |
 | 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 [IMPLEMENTED] |
 | 12.2.16 | `TestUpdate_WithHook_SharesTransactionTimestamp` | An `Update` carrying a write hook, issued outside any caller transaction, runs in a transaction the layer opens itself: the updated row's `update_time` equals the `create_time` of a row the hook writes. The `Update` counterpart of 12.1.17. | P2 [IMPLEMENTED] |
+| 12.2.17 | `TestUpdate_WithHook_ErrorRollsBackAllWrite` | The before-write hook creates a row, the statement updates a row (failing on a stale version guard), and the after-write hook creates another row. Four subtests: a failure in the before-write hook, in the statement, and in the after-write hook each leave **none** of the three effects behind — including the hooks' own rows, so a rollback that spared them would be caught; when all three succeed, all three effects are visible. Each hook writes its row *before* returning its error, so the rollback has something of the hook's own to undo. | P2 [IMPLEMENTED] |
 
 ### 12.3 `Delete` / `DeleteWhere`
 
@@ -477,26 +479,27 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.3.4 | `TestDelete_WithVersion_MissingRow_StaleVersion` | A version guard against a non-existent key **also** yields stale-version, not not-found — the `Update` symmetry of 12.2.9: the code depends on whether `WithVersion` was supplied, not on why the row was unaffected. | P1 [IMPLEMENTED] |
 | 12.3.5 | `TestDelete_WithVersionColumn_Custom` | The guard applies to the named column instead of `version`. | P1 [IMPLEMENTED] |
 | 12.3.6 | `TestDelete_WithVersion_RowsAffected` | 1 on success, 0 on a stale guard. | P1 [IMPLEMENTED] |
-| 12.3.7 | `TestDelete_VetForWrite_ReceivesOpDelete` | The validator sees `core.OpDelete`. | P2 |
+| 12.3.7 | `TestDelete_VetForWrite_ReceivesOpDelete` | The validator sees `core.OpDelete`. | P2 [IMPLEMENTED] |
 | 12.3.8 | `TestDeleteWhere_RemovesMatching` | Matching rows go, non-matching rows stay. | P0 [IMPLEMENTED] |
 | 12.3.9 | `TestDeleteWhere_NoMatchIsNotError` | Zero rows deleted returns nil. | P0 [IMPLEMENTED] |
 | 12.3.10 | `TestDeleteWhere_ReportsRowsAffected` | The count matches the number of matching rows. | P1 [IMPLEMENTED] |
-| 12.3.11 | `TestDeleteWhere_IgnoresHooksAndValidation` | With before, after and vet hooks all registered (options `DeleteWhere` does not document as supported), none is invoked and the delete still succeeds — an instance of the general no-op rule (§4.9), not a `DeleteWhere`-specific carve-out. Holds inside a transaction as well, where the same options are *rejected* on `Create`/`Update`/`Delete` (12.4.11): an option a method does not support is ignored, never rejected. | P2 |
+| 12.3.11 | `TestDeleteWhere_IgnoresHooksAndValidation` | With before, after and vet hooks all registered (options `DeleteWhere` does not document as supported), none is invoked and the delete still succeeds — an instance of the general no-op rule (§4.9), not a `DeleteWhere`-specific carve-out. Holds inside a transaction as well, where the same options are *rejected* on `Create`/`Update`/`Delete` (12.4.11): an option a method does not support is ignored, never rejected. | P2 [IMPLEMENTED] |
 | 12.3.12 | `TestDeleteWhere_ArgsAreParameterized` | An injection attempt in the args deletes nothing. | P0 [IMPLEMENTED] |
 | 12.3.13 | `TestDeleteWhere_EmptyWhere_InvalidArgument` | An empty predicate is rejected rather than silently truncating the table. | P0 [IMPLEMENTED] |
+| 12.3.14 | `TestDelete_WithHook_ErrorRollsBackAllWrite` | The before-write hook creates a row, the statement deletes a row (failing on a stale version guard), and the after-write hook creates another row. Four subtests: a failure in the before-write hook, in the statement, and in the after-write hook each leave **none** of the three effects behind — including the hooks' own rows, so a rollback that spared them would be caught; when all three succeed, all three effects are visible. Each hook writes its row *before* returning its error, so the rollback has something of the hook's own to undo. | P2 [IMPLEMENTED] |
 
 ### 12.4 Hooks
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 12.4.1 | `TestBeforeWrite_AbortsWrite` | A hook error fails the operation and no row is written. | P2 |
-| 12.4.2 | `TestBeforeWrite_ReceivesModelAndTxHandles` | The hook receives the model being written and non-nil Reader/Writer. | P2 |
-| 12.4.3 | `TestBeforeWrite_CanReadInTransaction` | A read issued from the hook sees the transaction's own uncommitted state. | P2 |
-| 12.4.4 | `TestAfterWrite_RunsOnSuccess` | Invoked exactly once after a successful write. | P2 |
-| 12.4.5 | `TestAfterWrite_NotRunOnFailure` | Not invoked when the statement or an earlier stage fails. | P2 |
-| 12.4.6 | `TestAfterWrite_CanWriteInSameTransaction` | A row written by the hook is visible after commit — the transactional-outbox property the hook exists for. | P2 |
-| 12.4.7 | `TestAfterWrite_ErrorRollsBackWrite` | A hook error rolls the parent write back: neither the row nor the hook's own write survives. | P2 |
-| 12.4.8 | `TestHooks_AppliedToAllSingleRowWrites` | Table-driven over Create, Update, Delete: both hooks fire for each. | P2 |
+| 12.4.1 | `TestBeforeWrite_AbortsWrite` | A hook error fails the operation and no row is written. | P2 [IMPLEMENTED] |
+| 12.4.2 | `TestBeforeWrite_ReceivesModelAndTxHandles` | The hook receives the model being written and non-nil Reader/Writer. | P2 [IMPLEMENTED] |
+| 12.4.3 | `TestBeforeWrite_CanReadInTransaction` | A read issued from the hook sees the transaction's own uncommitted state. | P2 [IMPLEMENTED] |
+| 12.4.4 | `TestAfterWrite_RunsOnSuccess` | Invoked exactly once after a successful write. | P2 [IMPLEMENTED] |
+| 12.4.5 | `TestAfterWrite_NotRunOnFailure` | Not invoked when the statement or an earlier stage fails. | P2 [IMPLEMENTED] |
+| 12.4.6 | `TestAfterWrite_CanWriteInSameTransaction` | A row written by the hook is visible after commit — the transactional-outbox property the hook exists for. | P2 [IMPLEMENTED] |
+| 12.4.7 | `TestAfterWrite_ErrorRollsBackWrite` | A hook error rolls the parent write back: neither the row nor the hook's own write survives. | P2 [IMPLEMENTED] |
+| 12.4.8 | `TestHooks_AppliedToAllSingleRowWrites` | Table-driven over Create, Update, Delete: both hooks fire for each. | P2 [IMPLEMENTED] |
 | 12.4.9 | `TestHooks_NotRetriedByDefault` | Without `WithHooksRetries`, a hook returning a retryable error is invoked exactly once and the error surfaces: the layer opens the hooks' transaction for atomicity, never adopting a retry policy the caller did not ask for. | P2 [IMPLEMENTED] |
 | 12.4.10 | `TestHooks_RetriedWithHooksRetries` | With `WithHooksRetries(backoff, limit)`, a hook failing with a retryable error is re-invoked up to the limit; a hook that fails once and then succeeds lets the write commit. Covers both hooks. | P2 [IMPLEMENTED] |
 | 12.4.11 | `TestHooks_InsideTransaction_InvalidArgument` | Passing either hook to a write issued on a transaction-scoped handle fails with `CodeInvalidArgument`; the hook is never invoked and no row is written. Table-driven over Create, Update and Delete (§5). | P2 [IMPLEMENTED] |
@@ -527,7 +530,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.3 | `TestDoTx_MultipleWritesAtomic` | A `User` and a `Role` written together both appear on commit. | P1 [IMPLEMENTED] |
 | 13.4 | `TestDoTx_MultipleWritesRollbackTogether` | On error, neither appears. | P1 [IMPLEMENTED] |
 | 13.5 | `TestDoTx_HandlerSeesOwnWrites` | A read inside the handler sees a row written earlier in the same transaction. | P1 [IMPLEMENTED] |
-| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 |
+| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 [IMPLEMENTED] |
 | 13.7 | `TestDoTx_HandlePanics_RollsBack` | A panic in the handler rolls back and does not leak an open transaction; the panic propagates. | P1 [IMPLEMENTED] |
 | 13.8 | `TestDoTx_RetriesRetryableError` | A handler failing once with a retryable error then succeeding is called exactly twice and returns nil. | P1 [IMPLEMENTED] |
 | 13.9 | `TestDoTx_DoesNotRetryTerminalError` | A handler failing with `CodeInvalidArgument` is called exactly once. | P1 [IMPLEMENTED] |
@@ -537,20 +540,20 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.13 | `TestDoTx_ContextCancelledDuringRetry` | Cancelling after the first attempt stops the loop and surfaces cancellation; the handler is not called again. | P1 [IMPLEMENTED] |
 | 13.14 | `TestDoTx_WithRetryable_CustomClassifier` | A caller classifier makes a normally-terminal error retryable. | P1 [IMPLEMENTED] |
 | 13.15 | `TestDoTx_RollsBackBetweenRetries` | A row written during a failed attempt is not visible to the next attempt — each retry starts from a clean transaction. | P1 [IMPLEMENTED] |
-| 13.16 | `TestDoTx_Nested_JoinsOuterByDefault` | An inner `DoTx` on a tx-scoped handle issues no BEGIN/COMMIT: an inner error rolls the whole outer unit of work back. | P2 |
-| 13.17 | `TestDoTx_Nested_JoinDoesNotRetry` | A joined inner `DoTx` never retries, even with a retryable error and a generous retry limit. | P2 |
-| 13.18 | `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable` | With `WithNestedTransaction`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 |
-| 13.19 | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` | A successful nested transaction's writes are visible after the outer commit, and vanish if the outer rolls back. | P2 |
-| 13.20 | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` | On a non-tx handle the option changes nothing: a normal transaction is opened. | P2 |
-| 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` | A write inside a read-only transaction fails. Must check all write-methods. | P2 |
-| 13.22 | `TestDoTx_WithTxIsolation_Applied` **[PG]** | The requested level is in effect (`SHOW transaction_isolation`) and is set before the first statement. | P2 |
-| 13.23 | `TestDoTx_Serializable_RetriesOn40001` **[PG]** | Two concurrent serializable transactions produce a 40001 that the loop retries to success. | P2 |
-| 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. The test must use `time.Sleep` inside the transactions to assert correctness. | P2 |
-| 13.25 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 |
-| 13.26 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 |
-| 13.27 | `TestDoTx_UnsupportedIsolation_NotImplemented` | On SQLite, `IsolationDefault` and `IsolationSerializable` are accepted (they match what the dialect actually provides) while `IsolationReadCommitted`, `IsolationRepeatableRead` and `IsolationReadOnlyDeferrable` fail with `CodeNotImplemented` before any `BEGIN`, and the handler never runs. §1 requires a capability the dialect cannot provide to fail at call time rather than be accepted and ignored — the driver accepts every level silently, which is exactly the silent degradation this guards. The `[PG]` counterpart is 13.22. | P2 |
-| 13.28 | `TestDoTx_ReadOnlyDeferrable_SetsDeferrable` **[PG]** | `WithTxIsolation(IsolationReadOnlyDeferrable)` puts the transaction in `SERIALIZABLE READ ONLY DEFERRABLE`, asserted through `SHOW transaction_isolation` and `SHOW transaction_read_only`, and the mode is set before the first statement. `database/sql` can express neither half beyond the isolation level, so the layer emits `SET TRANSACTION` itself; without this the level silently degrades to plain `SERIALIZABLE`. Read-only is implied by the level and need not be requested separately. | P2 |
-| 13.29 | `TestDoTx_RollbackFailure_IsLogged` | When the rollback of a failed transaction *itself* fails, one Error record is emitted with message `LogMsgRollbackFailed` and the rollback's error text. The handler's own error is still what the caller receives. A failed rollback leaves the connection in an indeterminate state and is discarded by GORM's `Transaction`, so this log line is the only place it survives. | P2 |
+| 13.16 | `TestDoTx_Nested_JoinsOuterByDefault` | An inner `DoTx` on a tx-scoped handle issues no BEGIN/COMMIT: an inner error rolls the whole outer unit of work back. | P2 [IMPLEMENTED] |
+| 13.17 | `TestDoTx_Nested_JoinDoesNotRetry` | A joined inner `DoTx` never retries, even with a retryable error and a generous retry limit. | P2 [IMPLEMENTED] |
+| 13.18 | `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable` | With `WithNestedTransaction`, an inner failure rolls back only the inner writes; the outer transaction commits its own. | P2 [IMPLEMENTED] |
+| 13.19 | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` | A successful nested transaction's writes are visible after the outer commit, and vanish if the outer rolls back. | P2 [IMPLEMENTED] |
+| 13.20 | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` | On a non-tx handle the option changes nothing: a normal transaction is opened. | P2 [IMPLEMENTED] |
+| 13.21 | `TestDoTx_WithReadOnly_RejectsWrites` | A write inside a read-only transaction fails. Must check all write-methods. | P2 [IMPLEMENTED] |
+| 13.22 | `TestDoTx_WithTxIsolation_Applied` **[PG]** | The requested level is in effect (`SHOW transaction_isolation`) and is set before the first statement. | P2 [IMPLEMENTED] |
+| 13.23 | `TestDoTx_Serializable_RetriesOn40001` **[PG]** | Two concurrent serializable transactions produce a 40001 that the loop retries to success. | P2 [IMPLEMENTED] |
+| 13.24 | `TestDoTx_Now_StableWithinTransaction` | `Now` returns the same instant on repeated calls inside one transaction, and a different one in the next. The test must use `time.Sleep` inside the transactions to assert correctness. | P2 [IMPLEMENTED] |
+| 13.25 | `TestDoTx_MultipleAtomicTimestamps` | A `User` and a `Role` written together both appear on commit, with the same `create_time` and `update_time`. Creating a new role and updating an existing user to have the new role must yield: user's `create_time` unchanged and user's `update_time` equal to the new role's `create_time` and `update_time`. | P2 [IMPLEMENTED] |
+| 13.26 | `TestDoTx_MultipleTxTimestamps` | Run many transactions one after the others, each creating multiple values and updating existing one. All values created within a given transaction must have the same `create_time` and `update_time`. All values updated within a given transaction must have the same `update_time`. If transaction A runs before transaction B, then the associated timestamps of A must be less than the timestamps of B | P2 [IMPLEMENTED] |
+| 13.27 | `TestDoTx_UnsupportedIsolation_NotImplemented` | On SQLite, `IsolationDefault` and `IsolationSerializable` are accepted (they match what the dialect actually provides) while `IsolationReadCommitted`, `IsolationRepeatableRead` and `IsolationReadOnlyDeferrable` fail with `CodeNotImplemented` before any `BEGIN`, and the handler never runs. §1 requires a capability the dialect cannot provide to fail at call time rather than be accepted and ignored — the driver accepts every level silently, which is exactly the silent degradation this guards. The `[PG]` counterpart is 13.22. | P2 [IMPLEMENTED] |
+| 13.28 | `TestDoTx_ReadOnlyDeferrable_SetsDeferrable` **[PG]** | `WithTxIsolation(IsolationReadOnlyDeferrable)` puts the transaction in `SERIALIZABLE READ ONLY DEFERRABLE`, asserted through `SHOW transaction_isolation` and `SHOW transaction_read_only`, and the mode is set before the first statement. `database/sql` can express neither half beyond the isolation level, so the layer emits `SET TRANSACTION` itself; without this the level silently degrades to plain `SERIALIZABLE`. Read-only is implied by the level and need not be requested separately. | P2 [IMPLEMENTED] |
+| 13.29 | `TestDoTx_RollbackFailure_IsLogged` | When the rollback of a failed transaction *itself* fails, one Error record is emitted with message `LogMsgRollbackFailed` and the rollback's error text. The handler's own error is still what the caller receives. A failed rollback leaves the connection in an indeterminate state and is discarded by GORM's `Transaction`, so this log line is the only place it survives. | P2 [IMPLEMENTED] |
 ---
 
 ## 14. `DB` advisory locks

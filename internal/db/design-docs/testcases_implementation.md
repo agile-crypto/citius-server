@@ -5,8 +5,8 @@ implemented suite departs from the planned one, so the two documents can be read
 side by side: the first column is always the test case number from
 `testcases.md`.
 
-Scope of this pass: every **P0** and **P1** case. Cases marked P2, P3, P5 or P6
-in `testcases.md` are untouched and carry no `[IMPLEMENTED]` mark.
+Scope of this pass: every **P0**, **P1** and **P2** case. Cases marked P3, P5 or
+P6 in `testcases.md` are untouched and carry no `[IMPLEMENTED]` mark.
 
 Everything below is a deviation, an omission, or a note about how a case had to
 be realized. Cases that were implemented exactly as written are not listed.
@@ -17,10 +17,10 @@ be realized. Cases that were implemented exactly as written are not listed.
 
 | | Count |
 |---|---|
-| P0/P1 cases marked `[IMPLEMENTED]` | 210 |
-| P0/P1 cases **not** implemented (see §3) | 0 |
+| P0/P1/P2 cases marked `[IMPLEMENTED]` | 249 |
+| P0/P1/P2 cases **not** implemented (see §3) | 0 |
 | Test files added | 9 |
-| Suite status | `go test ./internal/dbv2/ -race` passes |
+| Suite status | one known failure, 13.29 — see §4.6 |
 
 **Files.** As per the conventions of `testcases.md`, with one addition and one
 relocation, both explained in §2:
@@ -64,7 +64,28 @@ Three fixtures were introduced that `testhelper_test.go` does not provide.
 | 11.1.7, 12.1.4 | `ShadowUser` — a flat struct mirroring `User`'s columns in `users_shadow` | The alternate table `WithTableName` targets. It is a separate struct rather than `User` under a table override because `User` carries relation fields (`Role`, `Metadata`) and GORM's migrator panics in `ReorderModels` when a table override is applied to it. |
 | 12.5.* | `insertUserSQL` — a raw INSERT statement constant | Shared by the `Exec` cases so each test body reads as a single act. |
 
-### 2.4 One test function per case, with these exceptions
+### 2.4 The `[PG]` tests and how they are selected
+
+| # | Deviation |
+|---|---|
+| 13.22, 13.23, 13.28 | `testcases.md` says `[PG]` tests "belong in an integration suite against a real server", without saying how one is selected. They live in `db_test.go` beside their siblings and gate themselves at run time: `setupPostgresDB` skips unless `POSTGRES=1`, and builds its DSN from `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`, defaulting to `127.0.0.1`, `5433`, `citius`, `citius`, `citius_test`. A plain `go test ./internal/dbv2/` therefore needs no external service and reports them as skipped; `POSTGRES=1 go test ./internal/dbv2/` runs them. Every other test runs on SQLite always, whatever `POSTGRES` is set to. |
+
+The PostgreSQL database is shared rather than per-test, so `setupPostgresDB`
+truncates the test tables on the way in as well as on the way out: a test must
+neither inherit rows from its predecessor nor leave any for its successor. The
+table list is derived from `testModels`, so a model added to the suite reaches
+both dialects without a second edit.
+
+### 2.5 Cases added during implementation
+
+| # | Added because |
+|---|---|
+| 12.1.18, 12.2.17, 12.3.14 | §12.4 shows that each hook runs and that a hook error rolls the *statement* back, but nothing showed the property a caller relies on: the before-hook's write, the statement and the after-hook's write are one unit. These three drive a failure at each of the three stages and assert that none of the effects survives — the hooks' own rows included, which is what distinguishes a real rollback from a statement that simply never ran. |
+| 12.1.17, 12.2.16 | The transaction the layer opens for the hooks must supply the timestamp, not the statement clock. Added after a defect where the two differed by microseconds. |
+| 4.4.5, 12.4.9, 12.4.10, 12.4.11 | The `WithHooksRetries` option and the rule that hooks may not be used inside a transaction, both introduced in phase 2. |
+| 8.9, 13.27, 13.28, 13.29 | Behaviour that existed in the code with no case describing it: the breaker preceding the hooks' transaction, the dialect refusing an isolation level it cannot provide, `DEFERRABLE`, and the rollback-failure log. |
+
+### 2.6 One test function per case, with these exceptions
 
 | # | Deviation |
 |---|---|
@@ -150,22 +171,27 @@ generic `FindWhere[T]` returns a **non-nil** empty slice. The stronger non-nil
 guarantee is the generic helper's, not the interface method's, which is why only
 16.6 asserts it.
 
-### 4.5 12.4.9 and 12.4.10 — implemented, currently failing by design
+### 4.5 13.29 — the one failing test: `logRollbackFailure` never fires
 
-Both cases are written and both fail at the time of writing, because `inOwnTx`
-still calls `DoTx` with no options and therefore inherits the package default of
-three retries instead of consulting `WithHooksRetries`. Wiring the option into
-`inOwnTx` is the project owner's change, deliberately left undone in this pass.
+The case is specified and the code exists, but a probe shows the log line is never
+emitted: with the connection pool closed underneath an open transaction — a
+rollback that certainly fails — nothing is logged.
 
-| # | Fails as |
-|---|---|
-| 12.4.9 | Hook runs 4 times, want 1; the error surfaces as `CodeUnavailable` ("retry limit of 3 exhausted") instead of the hook's own `CodeSerializationFailure`. |
-| 12.4.10, subtest `exhausts the limit` | Hook runs 4 times (the default limit), want 3 (the requested limit + 1). |
+`logRollbackFailure` inspects `session.Error`, and GORM's `Transaction` performs
+the rollback on a *different* `*gorm.DB` instance: in its non-nested branch it
+does `tx := db.Begin(...)` and later `tx.Rollback()`, which `AddError`s onto `tx`,
+not onto the session the layer holds. The savepoint branch does record on the
+session (`db.RollbackTo(...)`), so the check works for nested transactions and is
+dead for top-level ones — the more common case by far.
 
-The other two subtests of 12.4.10 pass today for the wrong reason: the default
-retry produces the same observable outcome as the requested one. That is exactly
-why 12.4.9 exists — it is the case that distinguishes "the layer retries because
-the caller asked" from "the layer retries because it always does".
+The fix is small: `runInTx` already receives that instance as the `tx` parameter
+of the `Transaction` callback, so capturing it in the closure and inspecting its
+`Error` after `Transaction` returns covers both branches. Recorded here rather
+than applied, since it is `runInTx` code the project owner is holding.
+
+**This is the suite's single known failure.** `go test ./internal/dbv2/` reports
+13.29 and nothing else, on SQLite and with `POSTGRES=1` alike, under `-race` as
+well.
 
 ### 4.6 Cases whose assertion needed raw SQL rather than a Go value
 
