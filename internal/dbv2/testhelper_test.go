@@ -30,15 +30,21 @@ package dbv2
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/core"
@@ -484,6 +490,122 @@ func countUserRows(t *testing.T, g *gorm.DB) int64 {
 	var count int64
 	require.NoError(t, g.Model(&User{}).Count(&count).Error, "countUserRows")
 	return count
+}
+
+// ---------------------------------------------------------------------------
+// A driver whose ROLLBACK fails
+// ---------------------------------------------------------------------------
+//
+// A failed rollback cannot be provoked from above: closing the pool leaves the
+// transaction's own connection alive, and cancelling the context makes
+// database/sql roll back for us. The only place the failure can come from is the
+// driver, so these types wrap the registered SQLite driver and report an error
+// from Rollback while still performing the real one — the connection is left
+// clean, and only the error the layer sees is a lie.
+
+// errRollbackRefused is what the wrapped driver reports from Rollback.
+var errRollbackRefused = stderrors.New("simulated rollback failure")
+
+// failRollbackDriverName is the name the wrapper is registered under. Registering
+// twice panics, so it happens once per process.
+const failRollbackDriverName = "sqlite3_failrollback"
+
+// registerFailRollback registers the wrapper around the driver behind the SQLite
+// dialector, and returns the switch that arms it.
+var registerFailRollback = sync.OnceValue(func() *atomic.Bool {
+	// The base driver is reached through a throwaway handle rather than by
+	// importing the driver package, which is otherwise only an indirect
+	// dependency here.
+	base, err := sql.Open(sqliteDriverName, ":memory:")
+	if err != nil {
+		panic("registerFailRollback: open base driver: " + err.Error())
+	}
+	defer func() { _ = base.Close() }()
+
+	fail := &atomic.Bool{}
+	sql.Register(failRollbackDriverName, failRollbackDriver{Driver: base.Driver(), fail: fail})
+	return fail
+})
+
+// sqliteDriverName is the database/sql name gorm.io/driver/sqlite registers.
+const sqliteDriverName = "sqlite3"
+
+// failRollbackDialector returns the arming switch and a dialector over a per-test
+// SQLite file that speaks through the wrapper.
+func failRollbackDialector(t *testing.T) (*atomic.Bool, gorm.Dialector) {
+	t.Helper()
+
+	fail := registerFailRollback()
+	fail.Store(false)
+
+	dbPath := testDBPath(t, "failrollback")
+	t.Cleanup(func() { _ = os.Remove(dbPath) })
+
+	return fail, sqlite.New(sqlite.Config{
+		DriverName: failRollbackDriverName,
+		DSN:        dbPath,
+	})
+}
+
+// failRollbackDriver hands out connections whose transactions fail to roll back
+// while fail is set.
+type failRollbackDriver struct {
+	driver.Driver
+	fail *atomic.Bool
+}
+
+// Open wraps the connection the base driver returns.
+func (d failRollbackDriver) Open(name string) (driver.Conn, error) {
+	c, err := d.Driver.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return failRollbackConn{Conn: c, fail: d.fail}, nil
+}
+
+// failRollbackConn wraps every transaction it begins.
+type failRollbackConn struct {
+	driver.Conn
+	fail *atomic.Bool
+}
+
+// Begin wraps the transaction the base connection begins.
+func (c failRollbackConn) Begin() (driver.Tx, error) {
+	tx, err := c.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return failRollbackTx{Tx: tx, fail: c.fail}, nil
+}
+
+// BeginTx forwards the isolation level and read-only flag when the base
+// connection supports them, so the wrapper does not quietly downgrade a
+// transaction the layer asked for.
+func (c failRollbackConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	beginner, ok := c.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return c.Begin()
+	}
+	tx, err := beginner.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return failRollbackTx{Tx: tx, fail: c.fail}, nil
+}
+
+// failRollbackTx performs the real rollback and then lies about the outcome.
+type failRollbackTx struct {
+	driver.Tx
+	fail *atomic.Bool
+}
+
+// Rollback rolls back for real, then reports [errRollbackRefused] while armed.
+func (t failRollbackTx) Rollback() error {
+	err := t.Tx.Rollback()
+	if t.fail.Load() {
+		return errRollbackRefused
+	}
+	return err
 }
 
 // ---------------------------------------------------------------------------

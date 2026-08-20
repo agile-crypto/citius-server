@@ -3,6 +3,9 @@ package dbv2
 import (
 	"context"
 	"database/sql"
+	stderrors "errors"
+	"fmt"
+	"hash/maphash"
 	"math/rand/v2"
 	"time"
 
@@ -104,24 +107,28 @@ var (
 //
 // It performs exactly one attempt; the retry loop belongs to [DB.DoTx].
 //
-// Two shapes reach this method, and GORM's Transaction expresses both:
+// Two shapes reach this method:
 //
 //   - Outside a transaction it issues BEGIN / COMMIT, applying sqlTxOptions.
 //   - Inside one — reached only with [WithNestedTransaction] — it establishes a
 //     SAVEPOINT before the handler and rolls back to it on error, leaving the
-//     outer transaction alive.
+//     outer transaction alive. The savepoint is not released on success: it
+//     simply commits with the enclosing transaction.
 //
 // Which of the two applies is decided by [DB.DoTx], not here: DoTx joins an
 // active transaction outright unless the caller asked for a nested one, so by the
-// time runInTx is reached a transaction is always wanted. GORM's Transaction then
-// picks the right shape from the connection it finds, which is why nesting is
-// left enabled in gorm.Config (see [New]).
+// time runInTx is reached a transaction is always wanted.
 //
-// Transaction also owns the rollback: on a handler error, a commit error, or a
-// panic it rolls back (or rolls back to the savepoint) before returning, and a
-// panic continues to propagate afterwards. The one thing it does not surface is a
-// failure of the rollback *itself*, which leaves the connection in an unknown
-// state; that is logged here, since it would otherwise be invisible.
+// The BEGIN / COMMIT / ROLLBACK sequence is issued here rather than through
+// GORM's Transaction helper for one reason: Transaction discards the result of
+// Rollback and RollbackTo. A rollback that itself fails is precisely the event a
+// caller must hear about — it leaves the connection in an indeterminate state —
+// so it is logged *and* joined onto the error returned. The handler's own error
+// stays first in the chain, so errors.Is and the code predicates keep reporting
+// what actually went wrong.
+//
+// A panic in the handler rolls the attempt back before propagating, so a panicking
+// caller cannot leak an open transaction.
 //
 // The transaction-scoped handle inherits the *construction* options, not the
 // per-call ones: a retry limit or a backoff curve chosen for this unit of work
@@ -145,45 +152,116 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		ReadOnly: opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable,
 	}
 
-	session := db.underlying.WithContext(ctx)
+	tx := db.underlying.WithContext(ctx)
+	var rollbackFn func() error
+	// A panic must not leave the transaction open. The flag rather than a plain
+	// defer keeps the non-panicking paths in charge of their own rollback, where
+	// the rollback's error is still returnable.
+	panicked := true
+	nested := db.IsTx() && opts.withNestedTransaction
 
-	err := session.Transaction(func(tx *gorm.DB) error {
-		if err := applyDeferrable(ctx, op, tx, db.dbName, opts); err != nil {
-			return err
+	if nested {
+		// nesting with savepoint
+		spID := new(maphash.Hash).Sum64() // copied from gorm.io/gorm, file finisher_api.go, method Transaction()
+		tx = tx.SavePoint(fmt.Sprintf("sp_%d", spID))
+		if tx.Error != nil {
+			return wrapErrorIfNotNil(ctx, op, tx.Error)
 		}
-
-		txTimestamp, err := computeTxTimestamp(ctx, tx, db.dbName)
-		if err != nil {
-			return err
+		rollbackFn = func() error { return tx.RollbackTo(fmt.Sprintf("sp_%d", spID)).Error }
+	} else {
+		// otherwise start a new transaction
+		tx = tx.Begin(sqlTxOpts)
+		if tx.Error != nil {
+			return wrapErrorIfNotNil(ctx, op, tx.Error)
 		}
+		rollbackFn = func() error { return tx.Rollback().Error }
+	}
 
-		txHandle := newDB(tx, db.dbName, db.opts, &txConfig{
-			txStartTime: txTimestamp,
-			readOnly:    sqlTxOpts.ReadOnly,
-		})
+	// always roll back if transaction panic, then propagate panic to caller
+	defer func() {
+		if !panicked {
+			return
+		}
+		if rbErr := rollbackFn(); isRollbackFailure(rbErr) {
+			db.logRollbackFailure(ctx, rbErr)
+		}
+	}()
 
-		return handler(ctx, txHandle, txHandle)
-	}, sqlTxOpts)
+	err := runHandler(ctx, tx, db.dbName, op, db.opts, handler, sqlTxOpts)
+	panicked = false
 
 	if err != nil {
-		db.logRollbackFailure(ctx, session)
+		if rbErr := rollbackFn(); isRollbackFailure(rbErr) {
+			db.logRollbackFailure(ctx, rbErr)
+			// The handler's error comes first, so that the wrapping error
+			// inherits its code and meaning. The rollback failure is joined onto it, so
+			// it is still visible to an operator, but it does not override the
+			// handler's error.
+			err = stderrors.Join(err, errors.Wrap(ctx, op, rbErr,
+				errors.WithMessage("%s", LogMsgRollbackFailed)))
+		}
 		return wrapErrorIfNotNil(ctx, op, err)
+	}
+
+	// Commit the Begin when not nested.
+	if !nested {
+		if err := tx.Commit().Error; err != nil {
+			return wrapErrorIfNotNil(ctx, op, err)
+		}
 	}
 	return nil
 }
 
+// runHandler runs the handler with a transaction-scoped handle
+func runHandler(ctx context.Context, tx *gorm.DB, dbName DBName, op errors.Op, opts options, handler TxHandler, sqlTxOpts *sql.TxOptions) error {
+	if err := applyDeferrable(ctx, op, tx, dbName, opts); err != nil {
+		return err
+	}
+	txTimestamp, err := computeTxTimestamp(ctx, tx, dbName)
+	if err != nil {
+		return err
+	}
+	txHandle := newDB(tx, dbName, opts, &txConfig{
+		txStartTime: txTimestamp,
+		readOnly:    sqlTxOpts.ReadOnly,
+	})
+	return handler(ctx, txHandle, txHandle)
+}
+
+// func (db *DB) runTxWithSavepoint(ctx context.Context, handler TxHandler, opts options) error {
+// 	const op errors.Op = "dbv2.(DB).runTxWithSavepoint"
+// 	savepointName := nextSavepointName()
+// 	if err := db.underlying.SavePoint(savepointName).Error; err != nil {
+// 		return wrapErrorIfNotNil(ctx, op, err)
+// 	}
+// 	db.underlying.Transaction()
+// }
+
+// isRollbackFailure reports whether err from a rollback is worth surfacing.
+//
+// A transaction that is already finished is not a failed rollback: database/sql
+// rolls a transaction back itself when its context is cancelled, so the layer's
+// own ROLLBACK then arrives at a closed transaction and returns sql.ErrTxDone.
+// Reporting that as a rollback failure would turn every cancelled transaction
+// into a false alarm about an indeterminate connection.
+func isRollbackFailure(err error) bool {
+	return err != nil &&
+		!stderrors.Is(err, sql.ErrTxDone) &&
+		!stderrors.Is(err, gorm.ErrInvalidTransaction)
+}
+
 // logRollbackFailure reports a rollback that itself failed.
 //
-// GORM's Transaction discards the result of Rollback and RollbackTo, so a failed
-// rollback would otherwise be silent — and a failed rollback is precisely the
-// event that leaves the connection in an indeterminate state. The error is
-// recorded on the session, which is the only place it survives.
-func (db *DB) logRollbackFailure(ctx context.Context, session *gorm.DB) {
-	if session.Error == nil {
+// A failed rollback is the event that leaves the connection in an indeterminate
+// state, so it is logged even though it is also joined onto the returned error:
+// the caller acts on the handler's error, while an operator needs to see this
+// one.
+func (db *DB) logRollbackFailure(ctx context.Context, err error) {
+	if err == nil {
 		return
 	}
 	db.opts.withLogger.ErrorContext(ctx, LogMsgRollbackFailed,
-		logAttrError, session.Error.Error())
+		logAttrError, err.Error())
 }
 
 // checkTxOptionsSupport refuses transaction options the active dialect cannot

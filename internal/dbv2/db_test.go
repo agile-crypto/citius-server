@@ -2971,33 +2971,62 @@ func TestDoTx_UnsupportedIsolation_NotImplemented(t *testing.T) {
 	}
 }
 
-// 13.29 — a rollback that itself fails is logged, since GORM's Transaction
-// discards that error and a failed rollback leaves the connection in an
-// indeterminate state.
+// 13.29 — a rollback that itself fails is logged and joined onto the returned
+// error, since a failed rollback leaves the connection in an indeterminate state
+// and would otherwise be discarded entirely.
+//
+// The failure has to come from the driver: closing the pool underneath an open
+// transaction does not break it — database/sql keeps the transaction's own
+// connection alive until it is finished — so the rollback would succeed and the
+// case would pass for the wrong reason. failRollbackDialector wraps the SQLite
+// driver and fails ROLLBACK on demand instead.
 func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 	ctx := context.Background()
 	buf := captureLogs(t, slog.LevelDebug)
-	db, g := setupDB(t)
+
+	fail, dialector := failRollbackDialector(t)
+	db, err := New(ctx, dialector)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	g := db.underlying
+	require.NoError(t, g.AutoMigrate(testModels...))
 	mustCreateDefaultRoles(t, g)
 
 	refused := &vetError{msg: "handler fails"}
 
-	err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
-		if err := w.Create(ctx, newUser("Alice", "admin")); err != nil {
+	fail.Store(true)
+	u := newUser("Alice", "admin")
+	err = db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+		if err := w.Create(ctx, u); err != nil {
 			return err
 		}
-		// Close the pool underneath the open transaction, so the rollback the
-		// handler's error triggers cannot succeed.
-		sqlDB, err := db.underlying.DB()
-		require.NoError(t, err)
-		require.NoError(t, sqlDB.Close())
 		return refused
 	}, WithRetryLimit(0), WithBackoff(ConstBackoff{}))
+	fail.Store(false)
 
 	require.Error(t, err)
 	require.ErrorIs(t, err, refused, "the caller still receives the handler's own error")
-	require.Contains(t, buf.String(), LogMsgRollbackFailed,
-		"a failed rollback must be logged: it is the only place that error survives")
+	require.Equal(t, errors.CodeInternal, codeOf(t, err),
+		"the code must come from the handler's error, not the rollback's")
+	require.ErrorIs(t, err, errRollbackRefused,
+		"the rollback's own error must be returned alongside the handler's")
+
+	recs := decodeRecords(t, buf)
+	rollbackRecs := make([]logRecord, 0, 1)
+	for _, r := range recs {
+		if r.Msg == LogMsgRollbackFailed {
+			rollbackRecs = append(rollbackRecs, r)
+		}
+	}
+	require.Len(t, rollbackRecs, 1, "exactly one rollback-failure record:\n%s", buf.String())
+	require.Equal(t, "ERROR", rollbackRecs[0].Level)
+	require.Contains(t, rollbackRecs[0].Error, errRollbackRefused.Error(),
+		"the record must carry the rollback's own error text")
+
+	// The write is not visible: the driver still performed the real rollback
+	// underneath the error it reported.
+	requireUserRowGone(t, g, u.PublicId)
 }
 
 // ---------------------------------------------------------------------------
