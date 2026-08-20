@@ -44,6 +44,7 @@ const (
 	CodeDeadlock              // 21 — deadlock detected (retryable)
 	CodeTicketNotFound        // 22 — oplog domain ticket row absent (not seeded)
 	CodeTicketAlreadyRedeemed // 23 — another transaction advanced the domain sequence first
+	CodeFailedRollback        // 24 — a transaction rollback itself failed
 )
 
 // GRPCCode maps an core Code to the nearest gRPC status code.
@@ -144,6 +145,15 @@ func IsTicketNotFound(err error) bool { return hasCode(err, CodeTicketNotFound) 
 // IsTicketAlreadyRedeemed reports whether another transaction advanced the
 // oplog domain sequence first. The whole unit of work should be retried.
 func IsTicketAlreadyRedeemed(err error) bool { return hasCode(err, CodeTicketAlreadyRedeemed) }
+
+// IsFailedRollback reports whether a transaction rollback itself failed.
+//
+// It never travels alone: the error that caused the rollback is reported
+// alongside it and keeps its own code, so this predicate answers "the undo may
+// not have happened" while the usual predicates still answer "here is what went
+// wrong". Whether that combination is worth another attempt is the caller's
+// decision, expressible with WithRetryable.
+func IsFailedRollback(err error) bool { return hasCode(err, CodeFailedRollback) }
 
 // IsConcurrencyConflict reports whether err is any conflict that a bounded retry
 // can legitimately resolve: a lost compare-and-swap, a serialization failure, a

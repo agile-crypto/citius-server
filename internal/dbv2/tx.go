@@ -187,20 +187,15 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		}
 	}()
 
-	err := runHandler(ctx, tx, db.dbName, op, db.opts, handler, sqlTxOpts)
+	err := runHandler(ctx, tx, db.dbName, op, opts, db.opts, handler, sqlTxOpts)
 	panicked = false
 
 	if err != nil {
 		if rbErr := rollbackFn(); isRollbackFailure(rbErr) {
 			db.logRollbackFailure(ctx, rbErr)
-			// The handler's error comes first, so that the wrapping error
-			// inherits its code and meaning. The rollback failure is joined onto it, so
-			// it is still visible to an operator, but it does not override the
-			// handler's error.
-			err = stderrors.Join(err, errors.Wrap(ctx, op, rbErr,
-				errors.WithMessage("%s", LogMsgRollbackFailed)))
+			return newRollbackFailure(ctx, op, err, rbErr)
 		}
-		return wrapErrorIfNotNil(ctx, op, err)
+		return err
 	}
 
 	// Commit the Begin when not nested.
@@ -212,30 +207,52 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 	return nil
 }
 
-// runHandler runs the handler with a transaction-scoped handle
-func runHandler(ctx context.Context, tx *gorm.DB, dbName DBName, op errors.Op, opts options, handler TxHandler, sqlTxOpts *sql.TxOptions) error {
-	if err := applyDeferrable(ctx, op, tx, dbName, opts); err != nil {
+// runHandler runs the handler with a transaction-scoped handle.
+//
+// The two option sets are not interchangeable, which is why they are separate
+// parameters. txOpts is the per-call set resolved by [DB.DoTx] and describes
+// *this transaction*: its isolation level is what tells applyDeferrable whether
+// to emit SET TRANSACTION. handleOpts is the construction set, and is what the
+// handler's handle carries, so a retry limit or a field mask chosen for the unit
+// of work does not leak into every statement inside it.
+func runHandler(ctx context.Context, tx *gorm.DB, dbName DBName, op errors.Op, txOpts, handleOpts options, handler TxHandler, sqlTxOpts *sql.TxOptions) error {
+	if err := applyDeferrable(ctx, op, tx, dbName, txOpts); err != nil {
 		return err
 	}
 	txTimestamp, err := computeTxTimestamp(ctx, tx, dbName)
 	if err != nil {
-		return err
+		return wrapErrorIfNotNil(ctx, op, err)
 	}
-	txHandle := newDB(tx, dbName, opts, &txConfig{
+	txHandle := newDB(tx, dbName, handleOpts, &txConfig{
 		txStartTime: txTimestamp,
 		readOnly:    sqlTxOpts.ReadOnly,
 	})
-	return handler(ctx, txHandle, txHandle)
+	err = handler(ctx, txHandle, txHandle)
+	return wrapErrorIfNotNil(ctx, op, err)
 }
 
-// func (db *DB) runTxWithSavepoint(ctx context.Context, handler TxHandler, opts options) error {
-// 	const op errors.Op = "dbv2.(DB).runTxWithSavepoint"
-// 	savepointName := nextSavepointName()
-// 	if err := db.underlying.SavePoint(savepointName).Error; err != nil {
-// 		return wrapErrorIfNotNil(ctx, op, err)
-// 	}
-// 	db.underlying.Transaction()
-// }
+// newRollbackFailure reports two failures as one error: cause, which ended the
+// transaction, and rbErr, the rollback that was supposed to undo it and did not.
+//
+// Both meanings stay readable, and the shape is what makes that work with the
+// code predicates of [errors]. The two errors are joined, so errors.Is finds
+// either of them; the join is wrapped in a node carrying CodeFailedRollback, so
+// [errors.IsFailedRollback] answers on the outermost node while hasCode, which
+// recurses through Wrapped, still reaches cause and reads its code one step
+// down. cause must come first in the join: hasCode stops at the first *Error the
+// tree yields, so the other order would hide it.
+//
+// The unit of work stays retryable on the strength of cause alone — a lost
+// compare-and-swap is still a lost compare-and-swap, and the failed rollback is
+// nearly always a connection that died, taking the server-side transaction with
+// it. A caller who would rather not replay a transaction whose undo is
+// unconfirmed says so with [WithRetryable], which sees this error and can refuse
+// it.
+func newRollbackFailure(ctx context.Context, op errors.Op, cause, rbErr error) error {
+	return errors.Wrap(ctx, op, stderrors.Join(cause, rbErr),
+		errors.WithCode(errors.CodeFailedRollback),
+		errors.WithMessage("%s", LogMsgRollbackFailed))
+}
 
 // isRollbackFailure reports whether err from a rollback is worth surfacing.
 //

@@ -10,6 +10,7 @@ package dbv2
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"testing"
 
@@ -49,6 +50,7 @@ var allCodes = []struct {
 	{"CodeDeadlock", errors.CodeDeadlock},
 	{"CodeTicketNotFound", errors.CodeTicketNotFound},
 	{"CodeTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed},
+	{"CodeFailedRollback", errors.CodeFailedRollback},
 }
 
 // errWith builds an *errors.Error carrying code, the shape every predicate reads.
@@ -61,7 +63,7 @@ func wrapTwice(err error) error {
 	return errors.Wrap(context.TODO(), "dbv2.test.outer", errors.Wrap(context.TODO(), "dbv2.test.inner", err))
 }
 
-// 2.1 — no two Code constants share a value, and the storage codes occupy 17–23.
+// 2.1 — no two Code constants share a value, and the storage codes occupy 17–24.
 func TestStorageCodes_AreDistinct(t *testing.T) {
 	seen := map[errors.Code]string{}
 	for _, c := range allCodes {
@@ -82,6 +84,7 @@ func TestStorageCodes_AreDistinct(t *testing.T) {
 		{"CodeDeadlock", errors.CodeDeadlock, 21},
 		{"CodeTicketNotFound", errors.CodeTicketNotFound, 22},
 		{"CodeTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed, 23},
+		{"CodeFailedRollback", errors.CodeFailedRollback, 24},
 	}
 	for _, c := range storage {
 		require.Equalf(t, c.want, c.code,
@@ -141,6 +144,34 @@ func TestIsTicketNotFound(t *testing.T) {
 // 2.8
 func TestIsTicketAlreadyRedeemed(t *testing.T) {
 	requirePredicateOnlyFor(t, "IsTicketAlreadyRedeemed", errors.IsTicketAlreadyRedeemed, errors.CodeTicketAlreadyRedeemed)
+}
+
+// 2.14
+func TestIsFailedRollback(t *testing.T) {
+	requirePredicateOnlyFor(t, "IsFailedRollback", errors.IsFailedRollback, errors.CodeFailedRollback)
+}
+
+// 2.15 — a rollback failure carries two meanings at once: an error shaped the way
+// [newRollbackFailure] shapes one answers to CodeFailedRollback and to the code of
+// the cause it wraps, and both underlying errors stay reachable with errors.Is.
+func TestFailedRollback_CarriesBothCodes(t *testing.T) {
+	ctx := context.Background()
+	cause := errWith(errors.CodeStaleVersion)
+	rbErr := stderrors.New("rollback refused")
+
+	err := newRollbackFailure(ctx, "dbv2.test", cause, rbErr)
+
+	require.True(t, errors.IsFailedRollback(err), "the rollback's own code")
+	require.True(t, errors.IsStaleVersion(err), "the cause's code")
+	require.False(t, errors.IsNotFound(err), "a code neither of them carries")
+
+	// The cause still decides retryability: the loop is not ended by the rollback
+	// failure alone.
+	require.True(t, errors.IsConcurrencyConflict(err))
+	require.True(t, defaultRetryable(err))
+
+	require.ErrorIs(t, err, cause, "the cause stays reachable")
+	require.ErrorIs(t, err, rbErr, "the rollback's error stays reachable")
 }
 
 // 2.9 — CodeTicketNotFound satisfies the aggregate IsNotFound.
@@ -216,6 +247,7 @@ func TestStorageCodePredicates_UnwrapThroughChain(t *testing.T) {
 		{"IsDeadlock", errors.CodeDeadlock, errors.IsDeadlock},
 		{"IsTicketNotFound", errors.CodeTicketNotFound, errors.IsTicketNotFound},
 		{"IsTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed, errors.IsTicketAlreadyRedeemed},
+		{"IsFailedRollback", errors.CodeFailedRollback, errors.IsFailedRollback},
 		{"IsNotFound", errors.CodeNotFound, errors.IsNotFound},
 		{"IsAlreadyExists", errors.CodeAlreadyExists, errors.IsAlreadyExists},
 		{"IsInvalidArgument", errors.CodeInvalidArgument, errors.IsInvalidArgument},

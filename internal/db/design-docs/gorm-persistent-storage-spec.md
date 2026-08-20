@@ -270,6 +270,7 @@ an `internal/errors` code, and extends the `Op` chain.
 | `ErrUnavailable` | Connection loss, breaker open, retries exhausted, query timeout | no (already retried) | Back off / shed load |
 | `ErrDataLoss` | Chain divergence, AEAD authentication failure, corruption indicators | no | Alert; never retry |
 | `ErrNotImplemented` | Capability unsupported by the active dialect | no | Choose another mechanism |
+| `ErrFailedRollback` | A `ROLLBACK` / `ROLLBACK TO SAVEPOINT` itself failed | **inherited** | Treat the transaction's outcome as unconfirmed; alert |
 
 Driver translation table:
 
@@ -286,6 +287,16 @@ Driver translation table:
 | `gorm.ErrInvalidData`, `ErrPrimaryKeyRequired`, `ErrModelValueRequired` | `ErrInvalidArgument` |
 | Already an `*errors.Error` | preserved, `Op` chain extended |
 | Anything else | `ErrInternal` |
+
+`ErrFailedRollback` is the one error that never travels alone. It is reported *joined* to the
+error that ended the transaction, and carries `CodeFailedRollback` while the cause keeps its own
+code, so both are readable with the ordinary predicates: `IsFailedRollback` answers "the undo may
+not have happened", `IsStaleVersion` and friends still answer "here is what went wrong". Its
+retryability is therefore inherited — the cause decides — which is what the "inherited" entry in
+the table above means. That is deliberate: a failed rollback is almost always a connection that
+died, and PostgreSQL aborts a transaction when its backend terminates, so the undo has in fact
+happened and the next attempt starts clean. A caller unwilling to replay a transaction whose undo
+is unconfirmed refuses it with `WithRetryable`, which sees this code like any other.
 
 `ErrStaleVersion` must never collapse into `ErrRecordNotFound`. v1 conflated them, which makes
 the central retry decision — "I lost a race, re-read" versus "this resource is gone, give up" —
@@ -379,6 +390,9 @@ for {
 - Retry exhaustion is reported as `ErrUnavailable` wrapping the last cause; the cause remains
   reachable via `errors.Is`.
 - Cancellation is never swallowed: `ctx` expiry between attempts ends the loop.
+- `runInTx` issues `BEGIN` / `COMMIT` / `ROLLBACK` itself rather than through GORM's `Transaction`,
+  which discards the result of `Rollback` and `RollbackTo`. A rollback that fails is logged and
+  joined onto the returned error as `ErrFailedRollback` (§4); it does not end the loop on its own.
 
 ### 6.2 Joining and nested transactions
 

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"testing"
 	"time"
@@ -2993,6 +2994,8 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 	require.NoError(t, g.AutoMigrate(testModels...))
 	mustCreateDefaultRoles(t, g)
 
+	// The handler fails with a code of its own, so "both meanings survive" is a
+	// real assertion rather than two readings of the same code.
 	refused := &vetError{msg: "handler fails"}
 
 	fail.Store(true)
@@ -3001,16 +3004,22 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 		if err := w.Create(ctx, u); err != nil {
 			return err
 		}
-		return refused
+		return errors.Wrap(ctx, "dbv2.test", refused,
+			errors.WithCode(errors.CodeInvalidArgument))
 	}, WithRetryLimit(0), WithBackoff(ConstBackoff{}))
 	fail.Store(false)
 
 	require.Error(t, err)
 	require.ErrorIs(t, err, refused, "the caller still receives the handler's own error")
-	require.Equal(t, errors.CodeInternal, codeOf(t, err),
-		"the code must come from the handler's error, not the rollback's")
 	require.ErrorIs(t, err, errRollbackRefused,
 		"the rollback's own error must be returned alongside the handler's")
+
+	// Both codes are readable: that the undo may not have happened, and what went
+	// wrong in the first place. Neither displaces the other.
+	require.True(t, errors.IsFailedRollback(err),
+		"a failed rollback must carry CodeFailedRollback, got %v", err)
+	require.True(t, errors.IsInvalidArgument(err),
+		"the handler's own code must survive the rollback failure, got %v", err)
 
 	recs := decodeRecords(t, buf)
 	rollbackRecs := make([]logRecord, 0, 1)
@@ -3027,6 +3036,76 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 	// The write is not visible: the driver still performed the real rollback
 	// underneath the error it reported.
 	requireUserRowGone(t, g, u.PublicId)
+}
+
+// 13.30 — a failed rollback does not by itself end the retry loop: the cause's
+// own code still decides, so a retryable handler error is retried and can
+// succeed on the next attempt.
+//
+// The failure is nearly always a connection that died, taking the server-side
+// transaction with it, so the undo has in fact happened and the next attempt
+// starts clean. A caller who would rather not replay a transaction whose undo is
+// unconfirmed refuses it with WithRetryable — the second half of this test.
+func TestDoTx_RollbackFailure_StillRetriesRetryableCause(t *testing.T) {
+	ctx := context.Background()
+
+	// arrange returns a database whose rollbacks fail, and the switch arming them.
+	arrange := func(t *testing.T) (*DB, *gorm.DB, *atomic.Bool) {
+		fail, dialector := failRollbackDialector(t)
+		db, err := New(ctx, dialector)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+
+		g := db.underlying
+		require.NoError(t, g.AutoMigrate(testModels...))
+		mustCreateDefaultRoles(t, g)
+		return db, g, fail
+	}
+
+	t.Run("the cause decides: retried", func(t *testing.T) {
+		db, g, fail := arrange(t)
+
+		calls := 0
+		u := newUser("Alice", "admin")
+		err := db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
+			calls++
+			if calls == 1 {
+				// Fail the first attempt with a retryable error, and fail its
+				// rollback along with it.
+				fail.Store(true)
+				return retryableErr()
+			}
+			fail.Store(false)
+			return w.Create(ctx, u)
+		}, WithBackoff(ConstBackoff{}))
+
+		require.NoError(t, err, "the retry must proceed despite the failed rollback")
+		require.Equal(t, 2, calls)
+		requireUserRow(t, g, u.PublicId)
+	})
+
+	t.Run("a caller classifier can refuse it", func(t *testing.T) {
+		db, g, fail := arrange(t)
+
+		calls := 0
+		fail.Store(true)
+		err := db.DoTx(ctx, func(context.Context, Reader, Writer) error {
+			calls++
+			return retryableErr()
+		},
+			// Retry a lost race, but never one whose rollback is unconfirmed.
+			WithRetryable(func(err error) bool {
+				return errors.IsConcurrencyConflict(err) && !errors.IsFailedRollback(err)
+			}),
+			WithRetryLimit(5),
+			WithBackoff(ConstBackoff{}))
+		fail.Store(false)
+
+		require.Error(t, err)
+		require.Equal(t, 1, calls, "the classifier's refusal must end the loop")
+		require.True(t, errors.IsFailedRollback(err), "got %v", err)
+		require.Zero(t, countUserRows(t, g))
+	})
 }
 
 // ---------------------------------------------------------------------------
