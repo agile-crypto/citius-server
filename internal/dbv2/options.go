@@ -197,7 +197,6 @@ type options struct {
 	withTxIsolation       IsolationLevel
 	withReadOnly          bool
 	withNestedTransaction bool
-	withTxTimestamp       time.Time
 
 	// --- routing and consistency (§8.6) --------------------------------------
 	withPrimary     bool
@@ -679,13 +678,6 @@ func WithReadOnly() Option {
 // whenever the sub-operation is part of the same invariant.
 func WithNestedTransaction() Option {
 	return func(o *options) { o.withNestedTransaction = true }
-}
-
-// WithTxTimestamp sets the transaction's start timestamp used for computing
-// create and update times. It is used with SQLite, that does not natively support
-// computing the start time of a transaction.
-func WithTxTimestamp(ts time.Time) Option {
-	return func(o *options) { o.withTxTimestamp = ts }
 }
 
 // ---------------------------------------------------------------------------

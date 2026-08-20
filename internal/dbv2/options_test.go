@@ -488,14 +488,6 @@ func TestWithNestedTransaction_SetsFlag(t *testing.T) {
 	require.True(t, getOpts(WithNestedTransaction()).withNestedTransaction)
 }
 
-// 4.5.7
-func TestWithTxTimestamp_SetsTime(t *testing.T) {
-	require.True(t, getOpts().withTxTimestamp.IsZero())
-
-	ts := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
-	require.Equal(t, ts, getOpts(WithTxTimestamp(ts)).withTxTimestamp)
-}
-
 // ---------------------------------------------------------------------------
 // §4.6 — Routing options
 // ---------------------------------------------------------------------------

@@ -180,7 +180,6 @@ structure or interacting fields.
 | 4.5.4 | `TestWithTxIsolation_StoresLevel` | Table-driven over all five levels. | P0 [IMPLEMENTED] |
 | 4.5.5 | `TestWithReadOnly_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
 | 4.5.6 | `TestWithNestedTransaction_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
-| 4.5.7 | `TestWithTxTimestamp_SetsTime` | Sets the value. | P0 [IMPLEMENTED] |
 
 ### 4.6 Routing options (§8.6)
 
@@ -530,7 +529,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 13.3 | `TestDoTx_MultipleWritesAtomic` | A `User` and a `Role` written together both appear on commit. | P1 [IMPLEMENTED] |
 | 13.4 | `TestDoTx_MultipleWritesRollbackTogether` | On error, neither appears. | P1 [IMPLEMENTED] |
 | 13.5 | `TestDoTx_HandlerSeesOwnWrites` | A read inside the handler sees a row written earlier in the same transaction. | P1 [IMPLEMENTED] |
-| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 [IMPLEMENTED] |
+| 13.6 | `TestDoTx_HandlerHandlesAreTransactionScoped` | `w.IsTx()` reports true inside the handler, while the handle `DoTx` was called on reports false both before and *after* the call — the transaction-scoped handle lives only for the duration of the transaction and never leaks its state back. `IsTx` is on `Writer`, not `Reader`, so the handler's `Reader` is not asked. | P2 [IMPLEMENTED] |
 | 13.7 | `TestDoTx_HandlePanics_RollsBack` | A panic in the handler rolls back and does not leak an open transaction; the panic propagates. | P1 [IMPLEMENTED] |
 | 13.8 | `TestDoTx_RetriesRetryableError` | A handler failing once with a retryable error then succeeding is called exactly twice and returns nil. | P1 [IMPLEMENTED] |
 | 13.9 | `TestDoTx_DoesNotRetryTerminalError` | A handler failing with `CodeInvalidArgument` is called exactly once. | P1 [IMPLEMENTED] |
@@ -596,7 +595,7 @@ about. Every test in this section runs under `-race`.
 | 15.9 | `TestSwapSafeDB_ConcurrentReadsAndSwap_NoRace` | Readers running while a swap occurs either see the old or the new connection, never a torn handle, and none fails. | P5 |
 | 15.10 | `TestSwapSafeDB_Escape_HoldsReadLock` | A concurrent `Swap` waits for the escaped `fn` to return. | P5 |
 | 15.11 | `TestSwapSafeDB_DoTx_HoldsReadLockForWholeTransaction` | A `Swap` issued mid-transaction waits for commit — a transaction is pinned to its connection. | P5 |
-| 15.12 | `TestSwapSafeDB_DoTx_HandlerReceivesBareDB` | The handler's Reader/Writer are the transaction-scoped `*DB`, not the `SwapSafeDB`, so a nested call cannot deadlock on the mutex. | P5 |
+| 15.12 | `TestSwapSafeDB_DoTx_HandlerReceivesBareDB` | The handler's Reader/Writer are the transaction-scoped handle, not the `SwapSafeDB`, so a nested call cannot deadlock on the mutex. | P5 |
 | 15.13 | `TestSwapSafeDB_IsTx_AlwaysFalse` | A `SwapSafeDB` is never itself transaction-scoped. | P5 |
 | 15.14 | `TestSwapSafeDB_Close_WaitsForInFlight` | `Close` takes the exclusive lock and does not race a running operation. | P5 |
 | 15.15 | `TestSwapSafeDB_ReadsDuringSwapSeeConsistentHandle` | A read that begins before a swap completes entirely against one connection — never half against each. | P5 |

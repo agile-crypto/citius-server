@@ -766,7 +766,6 @@ additive, not a replacement.
 | `WithTxIsolation(level)` | `READ COMMITTED` (default), `SERIALIZABLE` for multi-row invariants, `READ ONLY DEFERRABLE` for conflict-free reports. Applied before the first statement | Chosen per operation by the application; the layer only applies it |
 | `WithReadOnly()` | Marks the transaction read-only: rejects accidental writes and signals replica routing | Reports, list endpoints, verification passes |
 | `WithNestedTransaction()` | Makes `DoTx` **always open a transaction**. Inside one the caller already opened, that is a *nested* transaction in GORM's sense — a `SAVEPOINT` before the handler, rolled back to on failure — so an inner error is recoverable and leaves the outer transaction alive. Without it, `DoTx` **joins** the outer transaction: the handler runs on the existing transaction, issues no `BEGIN`/`COMMIT`, runs no retry loop, and an inner error propagates to fail the whole unit of work. Outside a transaction the option has no effect, since `DoTx` opens one either way | Repository or sub-operation calls whose failure the caller wants to absorb (an optional enrichment, a best-effort side write) rather than lose the transaction over |
-| `WithTxTimestamp(time.Time)` | Set the TX's start timestamp to use for create and update time timestamps | Create and update statement with SQLite |
 
 ### 8.6 Routing and consistency
 
@@ -916,9 +915,35 @@ The DB layer provided in the `db` package must handle `create_time` and `update_
 
 **Implementation**
 
-When a TX starts, a new `db.DB` handle is created with the same DB connection as the caller. The `options` of the new DB handle are updated so that the transaction start time is reflected in `options.withTxTimestamp`. The transaction start time becomes a "base" option that will be applied to methods of `db.DB` (including `Create` and `Update`). The current implementation works as follows:
-- SQLIte as underlying driver: compute the timestamp using `NowFunc()` right after starting the transaction
-- Postgres as underlying driver: compute the timestamp using the SQL statement `SELECT CURRENT_TIMESTAMP` right after starting the transaction (note: other option available is to use `UPDATE users SET create_time = CURRENT_TIMESTAMP`)
+`DoTx` spawns a transaction and scopes it to a `txDB` handle, which lives only for the duration
+of that transaction. `txDB` wraps the `db` handle the caller used, over the same connection, and
+adds the two values that are properties of the transaction rather than of the connection:
+
+```go
+type txConfig struct {
+    txStartTime time.Time
+    readOnly    bool
+}
+```
+
+The distinction is carried by the type, not by a flag: `db.IsTx()` is always false and
+`txDB.IsTx()` is always true. `Writer.Now(ctx)` resolves to `txDB.txStartTime` inside a
+transaction and to the current statement time outside one, and the read-only guard consults
+`txDB.readOnly`. Neither value is an option: an option is something a caller may omit, and a
+transaction always has a start time and a read-only setting.
+
+Both types satisfy `ReadWriter`, and `txDB` is unexported, so the difference is invisible outside
+the package — a repository method receives a handle and cannot tell, which is what lets it run
+standalone or enlisted in an orchestrator's transaction with no change.
+
+The start time is computed once, immediately after the transaction begins, on the transaction's
+own handle:
+- SQLite as underlying driver: `NowFunc()`, since SQLite has no transaction-start clock —
+  `CURRENT_TIMESTAMP` there is the statement time.
+- Postgres as underlying driver: `SELECT CURRENT_TIMESTAMP`, which inside a transaction returns
+  the transaction's start time (note: another option is `UPDATE users SET create_time =
+  CURRENT_TIMESTAMP`). Asking a different pooled connection would return neither, which is why the
+  statement runs on the transaction's handle.
 
 **NB**: Benchmarking may determine whether a single SQL statement `SELECT CURRENT_TIMESTAMP` is faster than per-query reference to `CURRENT_TIMESTAMP`
 

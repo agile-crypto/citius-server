@@ -2568,6 +2568,12 @@ func TestDoTx_HandlerHandlesAreTransactionScoped(t *testing.T) {
 			"the concrete handle happens to have IsTx; the interface deliberately does not expose it")
 		return nil
 	}))
+
+	// The transaction-scoped handle lives only for the duration of the
+	// transaction: the handle DoTx was called on is no more transaction-scoped
+	// afterwards than it was before, so a second write on it opens its own
+	// transaction rather than joining a committed one.
+	require.False(t, db.IsTx(), "the outer handle must not report a transaction after DoTx returns")
 }
 
 // 13.16 — an inner DoTx on a tx-scoped handle joins: an inner error rolls the
