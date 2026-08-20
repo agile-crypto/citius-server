@@ -492,6 +492,40 @@ func countUserRows(t *testing.T, g *gorm.DB) int64 {
 	return count
 }
 
+// provokeSQLiteBusy returns a genuine SQLITE_BUSY from the driver.
+//
+// SQLite serializes writers with a database-level lock, so a second connection
+// writing while the first holds a write transaction is refused. Two details make
+// it deterministic: _busy_timeout=0, since the driver otherwise waits five
+// seconds and the write eventually succeeds, and _txlock=immediate, which takes
+// the write lock at BEGIN rather than at the first write.
+func provokeSQLiteBusy(t *testing.T) error {
+	t.Helper()
+
+	ctx := context.Background()
+	dsn := "file:" + testDBPath(t, "busy") + "?_busy_timeout=0&_txlock=immediate"
+
+	holder, err := Open(ctx, DBNameSQLite, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Close() })
+	require.NoError(t, holder.underlying.AutoMigrate(&Role{}))
+
+	other, err := Open(ctx, DBNameSQLite, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+
+	tx := holder.underlying.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.Exec(
+		"INSERT INTO roles (public_id, name) VALUES ('rol_holder','holder')").Error)
+
+	busy := other.underlying.Exec(
+		"INSERT INTO roles (public_id, name) VALUES ('rol_other','other')").Error
+	require.Error(t, busy, "the second writer must be refused while the first holds the lock")
+	return busy
+}
+
 // ---------------------------------------------------------------------------
 // A driver whose ROLLBACK fails
 // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import (
 	stderrors "errors"
 	"strings"
 
+	"github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/errors"
@@ -64,8 +65,11 @@ import (
 // The cause is always retained, so errors.Is against a driver or GORM sentinel
 // still matches after translation.
 //
+// dbName selects the dialect whose driver errors are recognized; see
+// [classifyDriverError].
+//
 // Returns nil when err is nil.
-func wrapErrorIfNotNil(ctx context.Context, op errors.Op, err error) error {
+func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dbName DBName, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -77,20 +81,32 @@ func wrapErrorIfNotNil(ctx context.Context, op errors.Op, err error) error {
 		return errors.Wrap(ctx, op, err)
 	}
 
-	code := classifyDriverError(err)
+	code := classifyDriverError(dbName, err)
 	if code == errors.CodeUnknown {
 		code = errors.CodeInternal
 	}
 	return errors.Wrap(ctx, op, err, errors.WithCode(code))
 }
 
-// classifyDriverError maps a driver-level error to an *errors.Code by inspecting
-// GORM sentinels, SQLSTATE codes (PostgreSQL) or the driver message, for
+// classifyDriverError maps a driver-level error to an *errors.Code, for
 // conditions GORM does not surface as one of its sentinel errors.
 //
+// Classification proceeds in three stages, and the middle one is scoped to the
+// dialect actually in use:
+//
+//  1. GORM sentinels, which are dialect-independent — with TranslateError
+//     enabled, as [New] enables it, the dialector has already folded its own
+//     driver's unique and foreign-key errors onto these.
+//  2. The dialect's own vocabulary: SQLSTATE for PostgreSQL, result codes for
+//     SQLite. DBNameUnknown skips this stage: without a
+//     dialect there is no vocabulary to read, and guessing is what this
+//     structure exists to prevent.
+//  3. Transport and lifecycle conditions, which belong to database/sql and the
+//     network rather than to any dialect.
+//
 // It reports CodeUnknown when the error is not recognizably a driver error,
-// letting wrapError fall back to CodeInternal.
-func classifyDriverError(err error) errors.Code {
+// letting [wrapErrorIfNotNil] fall back to CodeInternal.
+func classifyDriverError(dbName DBName, err error) errors.Code {
 	if err == nil {
 		return errors.CodeUnknown
 	}
@@ -121,11 +137,25 @@ func classifyDriverError(err error) errors.Code {
 		return errors.CodeNotImplemented
 	}
 
-	// SQLSTATE, read structurally so that no driver package is imported.
-	var stater interface{ SQLState() string }
-	if stderrors.As(err, &stater) {
-		if code := classifySQLState(stater.SQLState()); code != errors.CodeUnknown {
-			return code
+	// The dialect's own vocabulary. DBNameUnknown falls through with nothing
+	// attempted.
+	switch dbName {
+	case DBNamePostgres:
+		// SQLSTATE, read through an anonymous interface so that no PostgreSQL
+		// driver package is imported: *pgconn.PgError carries a SQLState method.
+		var stater interface{ SQLState() string }
+		if stderrors.As(err, &stater) {
+			if code := classifySQLState(stater.SQLState()); code != errors.CodeUnknown {
+				return code
+			}
+		}
+	case DBNameSQLite:
+		// SQLite result codes from sqlite driver
+		var sqliteErr sqlite3.Error
+		if stderrors.As(err, &sqliteErr) {
+			if code := classifySQLiteCode(sqliteErr.Code); code != errors.CodeUnknown {
+				return code
+			}
 		}
 	}
 
@@ -175,23 +205,50 @@ func classifySQLState(state string) errors.Code {
 	return errors.CodeUnknown
 }
 
-// classifyDriverMessage is the last-resort classifier, used for conditions the
-// driver exposes only as a message.
+// classifySQLiteCode maps a SQLite primary result code to a domain code.
 //
-// It exists for two cases the structural paths above cannot reach: SQLite's
-// BUSY/LOCKED (gorm.io/driver/sqlite deliberately avoids the CGO error type, so
-// the extended result code is not reachable for these), and database/sql's
-// unexported "sql: database is closed" sentinel. Message matching is fragile by
-// nature; it is confined to this function so the fragility is contained and
-// auditable.
+// BUSY and LOCKED are SQLite's form of write contention: it serializes writers
+// with a database-level lock, where PostgreSQL would report 40001 or 40P01. They
+// map onto CodeSerializationFailure so the retry loop means the same thing on
+// both dialects — the equivalence that lets the loop be tested without a server.
+//
+// The codes matched are primary result codes (the low byte). The extended codes
+// SQLite layers on top — SQLITE_BUSY_SNAPSHOT and the rest — refine the reason
+// without changing what the caller should do, so they are deliberately not
+// distinguished.
+// It is tied to github.com/mattn/go-sqlite3, the driver gorm.io/driver/sqlite
+// links.
+func classifySQLiteCode(code sqlite3.ErrNo) errors.Code {
+	switch code {
+	case sqlite3.ErrBusy, sqlite3.ErrLocked:
+		return errors.CodeSerializationFailure
+	case sqlite3.ErrCorrupt, sqlite3.ErrNotADB, sqlite3.ErrIoErr, sqlite3.ErrFull:
+		// Corruption, an unreadable file, an I/O failure or a full disk: the same
+		// family PostgreSQL reports as class 53, 58 and XX.
+		return errors.CodeDataLoss
+	case sqlite3.ErrConstraint:
+		// Reached only when TranslateError did not fold the constraint onto a GORM
+		// sentinel — a CHECK or NOT NULL violation rather than a unique or foreign
+		// key one.
+		return errors.CodeInvalidArgument
+	}
+	return errors.CodeUnknown
+}
+
+// classifyDriverMessage is the last-resort classifier, used for conditions no
+// driver exposes as anything but a message.
+//
+// Chief among them is database/sql's unexported "sql: database is closed"
+// sentinel, and the net package's error texts. Message matching is fragile by
+// nature — it matches any error whose text happens to contain the phrase — so it
+// is confined to this function, to conditions that belong to no dialect, and is
+// consulted only after every structural check has declined. Anything a dialect
+// reports as a code is classified in [classifySQLState] or [classifySQLiteCode]
+// instead.
 func classifyDriverMessage(err error) errors.Code {
 	msg := strings.ToLower(err.Error())
 
 	switch {
-	case strings.Contains(msg, "database is locked"),
-		strings.Contains(msg, "database table is locked"):
-		return errors.CodeSerializationFailure
-
 	case strings.Contains(msg, "sql: database is closed"),
 		strings.Contains(msg, "connection refused"),
 		strings.Contains(msg, "connection reset by peer"),
@@ -201,10 +258,7 @@ func classifyDriverMessage(err error) errors.Code {
 		strings.Contains(msg, "server closed the connection"):
 		return errors.CodeUnavailable
 
-	case strings.Contains(msg, "disk i/o error"),
-		strings.Contains(msg, "database disk image is malformed"),
-		strings.Contains(msg, "no space left on device"),
-		strings.Contains(msg, "database or disk is full"):
+	case strings.Contains(msg, "no space left on device"):
 		return errors.CodeDataLoss
 	}
 

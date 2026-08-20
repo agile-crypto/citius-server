@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -32,10 +33,24 @@ func codeOf(t *testing.T, err error) errors.Code {
 	return e.Code
 }
 
+var dbNames []DBName = func() []DBName {
+	res := make([]DBName, 0, len(DBNameStrings)-1) // -1 to skip DBNameUnknown
+	for dbName, _ := range DBNameStrings {
+		if dbName == DBNameUnknown {
+			continue
+		}
+		res = append(res, dbName)
+	}
+	return res
+}()
+
 // 5.1 — wrapErrorIfNotNil(nil) is nil. Every method funnels through it, so a
 // non-nil return here would turn every success into a failure.
 func TestWrapError_Nil(t *testing.T) {
-	require.NoError(t, wrapErrorIfNotNil(context.Background(), "dbv2.test", nil))
+	for _, dbName := range dbNames {
+		require.NoError(t, wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, nil))
+	}
+
 }
 
 // 5.2 — the GORM sentinels map onto their documented codes.
@@ -55,92 +70,193 @@ func TestWrapError_GORMSentinels(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := wrapErrorIfNotNil(context.Background(), "dbv2.test", tc.err)
-			require.Equal(t, tc.want, codeOf(t, got))
+			for _, dbName := range dbNames {
+				got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, tc.err)
+				require.Equal(t, tc.want, codeOf(t, got))
+			}
 		})
 	}
 }
 
 // 5.3
 func TestWrapError_UnknownError_CodeInternal(t *testing.T) {
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.test", stderrors.New("boom"))
-	require.Equal(t, errors.CodeInternal, codeOf(t, got))
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, stderrors.New("boom"))
+		require.Equal(t, errors.CodeInternal, codeOf(t, got))
+	}
 }
 
 // 5.4 — a meaning assigned deeper in the layer is never overwritten by a
 // shallower wrap.
 func TestWrapError_PreservesExistingCode(t *testing.T) {
 	inner := errors.New(context.Background(), "dbv2.inner", errors.CodeUnauthenticated, "nope")
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.outer", dbName, inner)
+		require.Equal(t, errors.CodeUnauthenticated, codeOf(t, got))
+	}
 
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.outer", inner)
-	require.Equal(t, errors.CodeUnauthenticated, codeOf(t, got))
 }
 
 // 5.5 — the returned error's Op is the passed op and the original is reachable
 // via Unwrap, so the chain reads like a call stack.
 func TestWrapError_ExtendsOpChain(t *testing.T) {
 	cause := stderrors.New("cause")
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.(DB).Create", dbName, cause)
 
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.(DB).Create", cause)
+		var e *errors.Error
+		require.True(t, errors.As(got, &e))
+		require.Equal(t, errors.Op("dbv2.(DB).Create"), e.Op)
+		require.Equal(t, cause, stderrors.Unwrap(got))
+		require.True(t, stderrors.Is(got, cause))
+	}
 
-	var e *errors.Error
-	require.True(t, errors.As(got, &e))
-	require.Equal(t, errors.Op("dbv2.(DB).Create"), e.Op)
-	require.Equal(t, cause, stderrors.Unwrap(got))
-	require.True(t, stderrors.Is(got, cause))
 }
 
 // 5.6 — translation adds meaning, it does not sever the cause.
 func TestWrapError_PreservesWrappedSentinel(t *testing.T) {
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.test",
-		fmt.Errorf("query failed: %w", gorm.ErrRecordNotFound))
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName,
+			fmt.Errorf("query failed: %w", gorm.ErrRecordNotFound))
 
-	require.True(t, stderrors.Is(got, gorm.ErrRecordNotFound))
-	require.Equal(t, errors.CodeNotFound, codeOf(t, got))
+		require.True(t, stderrors.Is(got, gorm.ErrRecordNotFound))
+		require.Equal(t, errors.CodeNotFound, codeOf(t, got))
+	}
 }
 
 // 5.7 — no driver or GORM input produces CodeStaleVersion: it is not recognizable
 // from a driver error, and only the write path may assign it.
+//
+// The inputs are grouped by the dialect they belong to, because classification is
+// dialect-scoped: a fabricated *pgconn.PgError classified under DBNameSQLite would
+// not exercise the SQLSTATE path at all, and the case would pass without having
+// asked its question.
 func TestWrapError_NeverProducesStaleVersion(t *testing.T) {
-	inputs := []error{
+	dialectFree := []error{
 		gorm.ErrRecordNotFound, gorm.ErrDuplicatedKey, gorm.ErrForeignKeyViolated,
 		gorm.ErrInvalidData, gorm.ErrPrimaryKeyRequired, gorm.ErrModelValueRequired,
 		gorm.ErrInvalidField, gorm.ErrMissingWhereClause, gorm.ErrNotImplemented,
 		sql.ErrConnDone, sql.ErrNoRows, context.Canceled, context.DeadlineExceeded,
 		stderrors.New("boom"),
-		stderrors.New("database is locked"),
 		stderrors.New("connection refused"),
-		&pgconn.PgError{Code: "40001"},
-		&pgconn.PgError{Code: "40P01"},
-		&pgconn.PgError{Code: "23505"},
 	}
-	for _, in := range inputs {
-		got := wrapErrorIfNotNil(context.Background(), "dbv2.test", in)
-		require.NotEqual(t, errors.CodeStaleVersion, codeOf(t, got),
-			"input %v must not translate to CodeStaleVersion", in)
+
+	tests := []struct {
+		name   string
+		dbName DBName
+		inputs []error
+	}{
+		{"dialect-free, on SQLite", DBNameSQLite, dialectFree},
+		{"dialect-free, on PostgreSQL", DBNamePostgres, dialectFree},
+		{"SQLite result codes", DBNameSQLite, []error{
+			sqlite3.Error{Code: sqlite3.ErrBusy},
+			sqlite3.Error{Code: sqlite3.ErrLocked},
+			sqlite3.Error{Code: sqlite3.ErrCorrupt},
+			sqlite3.Error{Code: sqlite3.ErrConstraint},
+		}},
+		{"PostgreSQL SQLSTATEs", DBNamePostgres, []error{
+			&pgconn.PgError{Code: "40001"},
+			&pgconn.PgError{Code: "40P01"},
+			&pgconn.PgError{Code: "23505"},
+			&pgconn.PgError{Code: "53100"},
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, in := range tc.inputs {
+				got := wrapErrorIfNotNil(context.Background(), "dbv2.test", tc.dbName, in)
+				require.NotEqual(t, errors.CodeStaleVersion, codeOf(t, got),
+					"input %v must not translate to CodeStaleVersion", in)
+			}
+		})
 	}
 }
 
-// 5.8 — SQLite BUSY surfaces as a serialization failure. This equivalence is what
-// lets the retry loop be tested without PostgreSQL.
+// 5.7b — a dialect's vocabulary is never read for another dialect's errors, and
+// DBNameUnknown reads neither.
+//
+// This is the property the dialect-scoped classifier exists for. The alternative,
+// trying every dialect's rules against every error, is what lets a PostgreSQL
+// error be mistaken for SQLite write contention — and since a serialization
+// failure is retryable, that mistake ends in a retry loop rather than an error.
+func TestClassifyDriverError_DialectScoped(t *testing.T) {
+	busy := sqlite3.Error{Code: sqlite3.ErrBusy}
+	serialization := &pgconn.PgError{Code: "40001"}
+
+	t.Run("SQLite codes are not read on PostgreSQL", func(t *testing.T) {
+		require.Equal(t, errors.CodeSerializationFailure, classifyDriverError(DBNameSQLite, busy))
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(DBNamePostgres, busy))
+	})
+
+	t.Run("SQLSTATE is not read on SQLite", func(t *testing.T) {
+		require.Equal(t, errors.CodeSerializationFailure,
+			classifyDriverError(DBNamePostgres, serialization))
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(DBNameSQLite, serialization))
+	})
+
+	t.Run("DBNameUnknown reads no dialect", func(t *testing.T) {
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(DBNameUnknown, busy))
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(DBNameUnknown, serialization))
+
+		// Dialect-free conditions are still classified: an unknown dialect costs
+		// the dialect's vocabulary, not the whole classifier.
+		require.Equal(t, errors.CodeNotFound,
+			classifyDriverError(DBNameUnknown, gorm.ErrRecordNotFound))
+		require.Equal(t, errors.CodeUnavailable,
+			classifyDriverError(DBNameUnknown, context.Canceled))
+	})
+}
+
+// 5.8 — SQLite BUSY (result code 5) surfaces as a serialization failure. This
+// equivalence with PostgreSQL's 40001 is what lets the retry loop be tested
+// without a server.
+//
+// The case is driven twice. The fabricated error pins the mapping; the real one
+// pins the assumption the mapping rests on — that a genuine BUSY reaches the
+// layer as a sqlite3.Error with its code intact, rather than as some wrapper the
+// classifier never looks inside. Asserting only on a value the test itself built
+// would keep passing if the driver stopped handing us that type at all.
 func TestClassifyDriverError_SQLiteBusy(t *testing.T) {
-	// gorm.io/driver/sqlite avoids the CGO error type, so BUSY reaches the layer
-	// as the driver's message rather than as extended code 5.
 	require.Equal(t, errors.CodeSerializationFailure,
-		classifyDriverError(stderrors.New("database is locked")))
+		classifyDriverError(DBNameSQLite, sqlite3.Error{Code: sqlite3.ErrBusy}))
+
+	err := provokeSQLiteBusy(t)
+	require.Equal(t, errors.CodeSerializationFailure, classifyDriverError(DBNameSQLite, err),
+		"a real BUSY must classify as a serialization failure, got %v", err)
+
+	var sqliteErr sqlite3.Error
+	require.True(t, stderrors.As(err, &sqliteErr),
+		"the driver's own error type must reach the layer, got %T", err)
+	require.Equal(t, sqlite3.ErrBusy, sqliteErr.Code)
 }
 
-// 5.9 — SQLite LOCKED likewise.
+// 5.9 — SQLite LOCKED (result code 6) likewise.
+//
+// LOCKED is table-level contention and needs shared-cache mode to provoke, which
+// the layer never opens; the fabricated error is the honest test here, and 5.8
+// already establishes that the type arrives intact.
 func TestClassifyDriverError_SQLiteLocked(t *testing.T) {
 	require.Equal(t, errors.CodeSerializationFailure,
-		classifyDriverError(stderrors.New("database table is locked")))
+		classifyDriverError(DBNameSQLite, sqlite3.Error{Code: sqlite3.ErrLocked}))
+}
+
+// 5.9b — the message alone no longer classifies. Matching "database is locked"
+// in arbitrary text would classify any error carrying that phrase — from any
+// dialect, or from an application — as a retryable serialization failure.
+func TestClassifyDriverError_LockedMessageWithoutCode(t *testing.T) {
+	require.Equal(t, errors.CodeUnknown,
+		classifyDriverError(DBNameSQLite, stderrors.New("database is locked")),
+		"the phrase alone must not stand in for the driver's result code")
 }
 
 // 5.10 — a non-driver error yields CodeUnknown, so wrapError falls back to
 // CodeInternal.
 func TestClassifyDriverError_Unrecognized(t *testing.T) {
-	require.Equal(t, errors.CodeUnknown, classifyDriverError(stderrors.New("something else entirely")))
-	require.Equal(t, errors.CodeUnknown, classifyDriverError(nil))
+	for _, dbName := range dbNames {
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(dbName, stderrors.New("something else entirely")))
+		require.Equal(t, errors.CodeUnknown, classifyDriverError(dbName, nil))
+	}
 }
 
 // 5.11 [PG] — SQLSTATE translation, using fabricated *pgconn.PgError values: it
@@ -161,8 +277,8 @@ func TestClassifyDriverError_PostgresSQLSTATE(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.state, func(t *testing.T) {
 			err := &pgconn.PgError{Code: tc.state, Message: "fabricated"}
-			require.Equal(t, tc.want, classifyDriverError(err))
-			require.Equal(t, tc.want, codeOf(t, wrapErrorIfNotNil(context.Background(), "dbv2.test", err)))
+			require.Equal(t, tc.want, classifyDriverError(DBNamePostgres, err))
+			require.Equal(t, tc.want, codeOf(t, wrapErrorIfNotNil(context.Background(), "dbv2.test", DBNamePostgres, err)))
 		})
 	}
 }
@@ -179,18 +295,22 @@ func TestWrapError_ConnectionRefused(t *testing.T) {
 	_, dialErr := net.DialTimeout("tcp", addr, 2*time.Second)
 	require.Error(t, dialErr)
 
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dialErr)
-	require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, dialErr)
+		require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
+	}
 }
 
 // 5.13 — a cancelled context is surfaced as cancellation, not swallowed into
 // CodeInternal.
 func TestWrapError_ContextCanceled(t *testing.T) {
-	got := wrapErrorIfNotNil(context.Background(), "dbv2.test", context.Canceled)
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, context.Canceled)
 
-	require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
-	require.True(t, stderrors.Is(got, context.Canceled),
-		"the caller's cancellation must remain visible")
+		require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
+		require.True(t, stderrors.Is(got, context.Canceled),
+			"the caller's cancellation must remain visible")
+	}
 }
 
 // 5.14 — deadline exceeded is CodeUnavailable with the cause reachable.
@@ -199,10 +319,12 @@ func TestWrapError_ContextDeadlineExceeded(t *testing.T) {
 	defer cancel()
 	<-ctx.Done()
 
-	got := wrapErrorIfNotNil(ctx, "dbv2.test", ctx.Err())
+	for _, dbName := range dbNames {
+		got := wrapErrorIfNotNil(ctx, "dbv2.test", dbName, ctx.Err())
 
-	require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
-	require.True(t, stderrors.Is(got, context.DeadlineExceeded))
+		require.Equal(t, errors.CodeUnavailable, codeOf(t, got))
+		require.True(t, stderrors.Is(got, context.DeadlineExceeded))
+	}
 }
 
 // ---------------------------------------------------------------------------

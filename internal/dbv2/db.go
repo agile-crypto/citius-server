@@ -30,15 +30,15 @@ const (
 	DBNameSQLite          // SQLite
 )
 
-var DBTypeStrings = map[DBName]string{
+var DBNameStrings = map[DBName]string{
 	DBNameUnknown:  unknownDBType,
 	DBNamePostgres: postgres.Dialector{}.Name(),
 	DBNameSQLite:   sqlite.Dialector{}.Name(),
 }
 
-var DBTypeValues = func() map[string]DBName {
-	m := make(map[string]DBName, len(DBTypeStrings))
-	for k, v := range DBTypeStrings {
+var DBNameValues = func() map[string]DBName {
+	m := make(map[string]DBName, len(DBNameStrings))
+	for k, v := range DBNameStrings {
 		m[v] = k
 	}
 	return m
@@ -46,7 +46,7 @@ var DBTypeValues = func() map[string]DBName {
 
 // String returns the string representation of the DBName, or "unknown" if the name is not recognized.
 func (dbType DBName) String() string {
-	if s, ok := DBTypeStrings[dbType]; ok {
+	if s, ok := DBNameStrings[dbType]; ok {
 		return s
 	}
 	return unknownDBType
@@ -54,7 +54,7 @@ func (dbType DBName) String() string {
 
 // ReadDBName returns the DBName corresponding to the given string, or DBNameUnknown if the string is not recognized.
 func ReadDBName(s string) DBName {
-	if dbType, ok := DBTypeValues[s]; ok {
+	if dbType, ok := DBNameValues[s]; ok {
 		return dbType
 	}
 	return DBNameUnknown
@@ -186,12 +186,12 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// Once enabled, it cannot be re-enabled per call: gorm.Session only ever ORs it to true.
 	})
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, err)
+		return nil, wrapErrorIfNotNil(ctx, op, dbName, err)
 	}
 
 	sqlDB, err := gormDB.DB()
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, err)
+		return nil, wrapErrorIfNotNil(ctx, op, dbName, err)
 	}
 	if opts.withMaxOpenConns > 0 {
 		sqlDB.SetMaxOpenConns(opts.withMaxOpenConns)
@@ -271,9 +271,9 @@ func (db *DB) Ping(ctx context.Context, opt ...Option) error {
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		sqlDB, err := db.underlying.DB()
 		if err != nil {
-			return wrapErrorIfNotNil(ctx, op, err)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 		}
-		return wrapErrorIfNotNil(ctx, op, sqlDB.PingContext(ctx))
+		return wrapErrorIfNotNil(ctx, op, db.dbName, sqlDB.PingContext(ctx))
 	})
 }
 
@@ -287,9 +287,9 @@ func (db *DB) Close() error {
 
 	sqlDB, err := db.underlying.DB()
 	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, err)
+		return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 	}
-	return wrapErrorIfNotNil(ctx, op, sqlDB.Close())
+	return wrapErrorIfNotNil(ctx, op, db.dbName, sqlDB.Close())
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +460,7 @@ func (db *DB) LookupByID(ctx context.Context, dest any, id string, opt ...Option
 			Where(clause.Eq{Column: clause.PrimaryColumn, Value: id}).
 			Take(dest)
 
-		return wrapErrorIfNotNil(ctx, op, tx.Error)
+		return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
 	})
 }
 
@@ -497,7 +497,7 @@ func (db *DB) LookupWhere(ctx context.Context, dest any, where string, args []an
 		batch := reflect.New(reflect.SliceOf(target.Type()))
 
 		if err := tx.Limit(2).Find(batch.Interface()).Error; err != nil {
-			return wrapErrorIfNotNil(ctx, op, err)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 		}
 
 		switch rows := batch.Elem(); rows.Len() {
@@ -544,7 +544,7 @@ func (db *DB) FindWhere(ctx context.Context, dest any, where string, args []any,
 			tx = tx.Order(opts.withOrder)
 		}
 		tx = tx.Find(dest)
-		return wrapErrorIfNotNil(ctx, op, tx.Error)
+		return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
 	})
 }
 
@@ -574,7 +574,7 @@ func (db *DB) Query(ctx context.Context, dest any, sql string, args []any, opt .
 		tx := db.underlying.WithContext(ctx).
 			Raw(sql, args...).
 			Scan(dest)
-		return wrapErrorIfNotNil(ctx, op, tx.Error)
+		return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
 	})
 }
 
@@ -603,7 +603,7 @@ func (db *DB) ScanRows(ctx context.Context, sql string, args []any, fn func(Rows
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		rows, err := db.underlying.WithContext(ctx).Raw(sql, args...).Rows()
 		if err != nil {
-			return wrapErrorIfNotNil(ctx, op, err)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 		}
 		defer func() { _ = rows.Close() }()
 
@@ -614,7 +614,7 @@ func (db *DB) ScanRows(ctx context.Context, sql string, args []any, fn func(Rows
 		// An error that ends iteration is reported by Err, not by Next: a
 		// callback that simply loops until Next is false would otherwise treat a
 		// truncated result set as a complete one.
-		return wrapErrorIfNotNil(ctx, op, rows.Err())
+		return wrapErrorIfNotNil(ctx, op, db.dbName, rows.Err())
 	})
 }
 
@@ -805,7 +805,7 @@ func writePipeline(
 	// 4 — the statement.
 	rows, err := stmt(ctx, db, db.writeSession(ctx, opts))
 	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, err)
+		return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 	}
 
 	// 5 — outcome.
@@ -1333,7 +1333,7 @@ func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []a
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		res := db.writeSession(ctx, opts).Where(where, args...).Delete(model)
 		if res.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, res.Error)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, res.Error)
 		}
 		if opts.withReturnRowsAffected != nil {
 			*opts.withReturnRowsAffected = res.RowsAffected
@@ -1361,7 +1361,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args []any, opt ...Option) e
 	return db.execute(ctx, op, opts, func(ctx context.Context) error {
 		res := db.underlying.WithContext(ctx).Exec(sql, args...)
 		if res.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, res.Error)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, res.Error)
 		}
 		if opts.withReturnRowsAffected != nil {
 			*opts.withReturnRowsAffected = res.RowsAffected

@@ -165,14 +165,14 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		spID := new(maphash.Hash).Sum64() // copied from gorm.io/gorm, file finisher_api.go, method Transaction()
 		tx = tx.SavePoint(fmt.Sprintf("sp_%d", spID))
 		if tx.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, tx.Error)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
 		}
 		rollbackFn = func() error { return tx.RollbackTo(fmt.Sprintf("sp_%d", spID)).Error }
 	} else {
 		// otherwise start a new transaction
 		tx = tx.Begin(sqlTxOpts)
 		if tx.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, tx.Error)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
 		}
 		rollbackFn = func() error { return tx.Rollback().Error }
 	}
@@ -201,7 +201,7 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 	// Commit the Begin when not nested.
 	if !nested {
 		if err := tx.Commit().Error; err != nil {
-			return wrapErrorIfNotNil(ctx, op, err)
+			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 		}
 	}
 	return nil
@@ -221,14 +221,14 @@ func runHandler(ctx context.Context, tx *gorm.DB, dbName DBName, op errors.Op, t
 	}
 	txTimestamp, err := computeTxTimestamp(ctx, tx, dbName)
 	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, err)
+		return wrapErrorIfNotNil(ctx, op, dbName, err)
 	}
 	txHandle := newDB(tx, dbName, handleOpts, &txConfig{
 		txStartTime: txTimestamp,
 		readOnly:    sqlTxOpts.ReadOnly,
 	})
 	err = handler(ctx, txHandle, txHandle)
-	return wrapErrorIfNotNil(ctx, op, err)
+	return wrapErrorIfNotNil(ctx, op, dbName, err)
 }
 
 // newRollbackFailure reports two failures as one error: cause, which ended the
@@ -324,7 +324,7 @@ func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dbName DBNa
 		return nil
 	}
 	res := tx.Exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
-	return wrapErrorIfNotNil(ctx, op, res.Error)
+	return wrapErrorIfNotNil(ctx, op, dbName, res.Error)
 }
 
 // computeTxTimestamp returns the instant every row written in this transaction
@@ -348,7 +348,7 @@ func computeTxTimestamp(ctx context.Context, tx *gorm.DB, dbName DBName) (time.T
 		var now time.Time
 		res := tx.WithContext(ctx).Raw("SELECT CURRENT_TIMESTAMP").Scan(&now)
 		if res.Error != nil {
-			return time.Time{}, wrapErrorIfNotNil(ctx, op, res.Error)
+			return time.Time{}, wrapErrorIfNotNil(ctx, op, dbName, res.Error)
 		}
 		return now, nil
 	default:

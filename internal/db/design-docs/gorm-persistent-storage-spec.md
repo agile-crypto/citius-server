@@ -27,10 +27,24 @@ every open design question.
    those implementable correctly above it.
 
 **Import policy.** `internal/db` may import `internal/core`, `internal/errors`, the generated
-`gen/go/server/store` protos, the stdlib, `gorm.io/*`, `gormigrate`, and the KMS-wrapping
-library. It must **not** import any domain package (`key`, `policy`, `provider`, `service`,
+`gen/go/server/store` protos, the stdlib, `gorm.io/*`, `gormigrate`, `mattn/go-sqlite3`, and the
+KMS-wrapping library. It must **not** import any domain package (`key`, `policy`, `provider`, `service`,
 `app`, `template`, `storage`). Drivers (`gorm.io/driver/postgres`, `…/sqlite`) are selected at
 the binary layer and reach the layer only as a `gorm.Dialector`.
+
+`mattn/go-sqlite3` is the one exception, and it is admitted for error classification alone. The
+layer is written against **this driver specifically**: another SQLite driver reports its codes
+differently (`modernc.org/sqlite` returns a `*sqlite.Error` with a `Code() int` method), so
+swapping drivers means revisiting `classifySQLiteCode`. Test 5.8 provokes a real `BUSY` and fails
+if the driver stops handing the layer this type, so the swap cannot pass unnoticed.
+PostgreSQL result codes are read through an anonymous `interface{ SQLState() string }`, so no
+PostgreSQL driver is named; SQLite offers no such seam — `sqlite3.Error` exposes its codes as
+struct fields with no accessors — so reading them means naming the type. The alternative is
+matching the driver's message text, which classifies any error whose text happens to contain
+"database is locked", from any dialect. The dependency is already in the graph — `gorm.io/driver/sqlite` links it, so CGO is required for
+as long as that driver is the SQLite one — and what the exception buys is a structural check in
+place of a string match. It must not spread beyond `errors.go`: nothing
+else in the layer may name a driver type.
 
 **Target and portability.** PostgreSQL is the deployment target. Postgres-specific semantics are
 used deliberately (advisory locks, `ON CONFLICT`, SQLSTATE 40001 retries, `SKIP LOCKED`,
@@ -272,6 +286,15 @@ an `internal/errors` code, and extends the `Op` chain.
 | `ErrNotImplemented` | Capability unsupported by the active dialect | no | Choose another mechanism |
 | `ErrFailedRollback` | A `ROLLBACK` / `ROLLBACK TO SAVEPOINT` itself failed | **inherited** | Treat the transaction's outcome as unconfirmed; alert |
 
+Translation is **dialect-scoped**. `wrapError` and `classifyDriverError` take the handle's
+`DBName`, and read a dialect's vocabulary only for that dialect: SQLSTATE for PostgreSQL, result
+codes for SQLite, neither for `DBNameUnknown`. GORM sentinels and transport conditions (context
+cancellation, `sql.ErrConnDone`, network errors) are dialect-free and classified under any name.
+A classifier that tried every dialect's rules against every error would let a PostgreSQL error be
+read as SQLite write contention — and since that maps to a *retryable* code, the misread would end
+in a retry loop rather than an error. The table below is therefore read one column at a time, not
+as a flat list.
+
 Driver translation table:
 
 | Condition | Error |
@@ -283,7 +306,9 @@ Driver translation table:
 | 40P01 | `ErrDeadlock` |
 | 57P01, 08006, connection refused, I/O error | `ErrUnavailable` |
 | 53100 disk full, corruption indicators | `ErrDataLoss` |
-| SQLite `BUSY`(5) / `LOCKED`(6) | `ErrSerializationFailure` (test-dialect equivalence) |
+| SQLite `BUSY`(5) / `LOCKED`(6), read from `sqlite3.Error.Code` | `ErrSerializationFailure` (test-dialect equivalence) |
+| SQLite `CORRUPT`(11) / `NOTADB`(26) / `IOERR`(10) / `FULL`(13) | `ErrDataLoss` |
+| SQLite `CONSTRAINT`(19) not folded onto a GORM sentinel | `ErrInvalidArgument` |
 | `gorm.ErrInvalidData`, `ErrPrimaryKeyRequired`, `ErrModelValueRequired` | `ErrInvalidArgument` |
 | Already an `*errors.Error` | preserved, `Op` chain extended |
 | Anything else | `ErrInternal` |
