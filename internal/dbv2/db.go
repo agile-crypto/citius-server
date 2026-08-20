@@ -76,6 +76,10 @@ type DB struct {
 	dbName DBName
 	// resolved once at construction and immutable after
 	opts options
+	// tx configuration for a transaction-scoped handle (ie. within a transaction)
+	// Only [DB.runInTx] ever sets it, and only for the handle it hands the
+	// handler, which is what keeps "transaction-scoped".
+	tx *txConfig
 }
 
 var _ ReadWriter = (*DB)(nil)
@@ -199,7 +203,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		sqlDB.SetConnMaxLifetime(opts.withConnMaxLifetime)
 	}
 
-	db := newDB(gormDB, dbName, opts)
+	db := newDB(gormDB, dbName, opts, nil)
 
 	// A handle is only returned once it has answered a round-trip, so a caller
 	// can never hold a *DB that was never live.
@@ -217,8 +221,8 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 // It is the constructor used for transaction-scoped handles — a shallow copy of
 // the receiver with the transaction's *gorm.DB — and by tests that need a handle
 // over a connection they opened themselves.
-func newDB(gormDB *gorm.DB, dbName DBName, opts options) *DB {
-	return &DB{underlying: gormDB, dbName: dbName, opts: opts}
+func newDB(gormDB *gorm.DB, dbName DBName, opts options, tx *txConfig) *DB {
+	return &DB{underlying: gormDB, dbName: dbName, opts: opts, tx: tx}
 }
 
 // Escape calls fn with the raw *gorm.DB.
@@ -617,18 +621,18 @@ func (db *DB) ScanRows(ctx context.Context, sql string, args []any, fn func(Rows
 // IsTx implements [Writer.IsTx]: it reports whether this handle is scoped to an
 // open transaction.
 //
-// The signal is the statement's connection pool: GORM replaces it with the
-// driver transaction on Begin, and only a transaction can commit or roll back.
+// The answer is the handle's own transaction configuration, which only
+// [DB.runInTx] sets and only on the handle it hands the handler. It is therefore
+// true exactly for the handles that are inside a transaction, and a handle can
+// never come back from one still claiming to be in it.
+//
+// Inferring it from the connection pool instead would answer for the connection
+// rather than the handle, which is a different question whenever the two are not
+// built together.
 //
 // Available options:
 //   - None.
-func (db *DB) IsTx() bool {
-	if db.underlying == nil || db.underlying.Statement == nil {
-		return false
-	}
-	_, ok := db.underlying.Statement.ConnPool.(gorm.TxCommitter)
-	return ok
-}
+func (db *DB) IsTx() bool { return db.tx != nil }
 
 // Now implements [Writer.Now]: the enclosing transaction's timestamp, or the
 // current statement time outside a transaction.
@@ -640,14 +644,17 @@ func (db *DB) IsTx() bool {
 //   - None.
 func (db *DB) Now(ctx context.Context) (time.Time, error) {
 	const op = "dbv2.(DB).Now"
-	if db.IsTx() {
-		if db.opts.withTxTimestamp.IsZero() {
-			return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
-				"transaction timestamp is not set but transaction is in progress")
-		}
-		return db.opts.withTxTimestamp, nil
+	if db.tx == nil {
+		return db.underlying.NowFunc(), nil
 	}
-	return db.underlying.NowFunc(), nil
+	// runInTx computes the start time before the handler runs, so a
+	// transaction-scoped handle without one is a construction bug in this package,
+	// not a caller error.
+	if db.tx.txStartTime.IsZero() {
+		return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
+			"transaction has no start time")
+	}
+	return db.tx.txStartTime, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -931,7 +938,7 @@ func (db *DB) checkHooksOutsideTx(ctx context.Context, op errors.Op, opts option
 // writes in it — so the guarantee is the layer's on every dialect rather than the
 // driver's on one.
 func (db *DB) checkWritable(ctx context.Context, op errors.Op) error {
-	if !db.opts.withReadOnly {
+	if db.tx == nil || !db.tx.readOnly {
 		return nil
 	}
 	return errors.New(ctx, op, errors.CodeInvalidArgument,

@@ -98,8 +98,9 @@ var (
 	_ Backoff = ExpBackoff{}
 )
 
-// runInTx runs handler as one transaction attempt, builds a transaction-scoped
-// *DB with [newDB], and passes it to handler as both Reader and Writer.
+// runInTx runs handler as one transaction attempt, builds the transaction-scoped
+// handle with [newDB] and a [txConfig], and passes it to handler as both Reader
+// and Writer.
 //
 // It performs exactly one attempt; the retry loop belongs to [DB.DoTx].
 //
@@ -126,8 +127,10 @@ var (
 // per-call ones: a retry limit or a backoff curve chosen for this unit of work
 // says nothing about the individual statements inside it, and leaking them into
 // every statement would make the handler's behaviour depend on how its caller
-// configured the transaction. [WithReadOnly] is the exception — it is a property
-// of the transaction itself, and every statement inside must honour it.
+// configured the transaction. The two values that *are* properties of the
+// transaction — its start time and whether it is read-only — travel in a
+// [txConfig] instead of in the options, where they are named and required rather
+// than optional.
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
 	const op errors.Op = "dbv2.(DB).runInTx"
 
@@ -154,13 +157,12 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 			return err
 		}
 
-		txOpt := []Option{WithTxTimestamp(txTimestamp)}
-		if sqlTxOpts.ReadOnly {
-			txOpt = append(txOpt, WithReadOnly())
-		}
-		txDB := newDB(tx, db.dbName, getOptsFrom(db.opts, txOpt...))
+		txHandle := newDB(tx, db.dbName, db.opts, &txConfig{
+			txStartTime: txTimestamp,
+			readOnly:    sqlTxOpts.ReadOnly,
+		})
 
-		return handler(ctx, txDB, txDB)
+		return handler(ctx, txHandle, txHandle)
 	}, sqlTxOpts)
 
 	if err != nil {
@@ -258,4 +260,27 @@ func computeTxTimestamp(ctx context.Context, tx *gorm.DB, dbName DBName) (time.T
 		return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
 			"unsupported database name: %q", dbName)
 	}
+}
+
+// txConfig is what a transaction knows about itself and a connection does not.
+//
+// Neither value is an option. An option is something a caller may omit and the
+// layer may default; a transaction always has a start time and always is or is
+// not read-only, so both are required fields set once, by [DB.runInTx], on the
+// handle it hands the handler.
+//
+// The handle carries it as a pointer, so its presence answers [DB.IsTx] and the
+// two cannot disagree — there is no state in which a handle reports a transaction
+// but has no start time to give [DB.Now], which is the mistake a separate boolean
+// would make expressible.
+type txConfig struct {
+	// txStartTime is the instant every row written in this transaction carries as
+	// its create and update time, so one unit of work produces one timestamp
+	// (Dev notes §1).
+	txStartTime time.Time
+
+	// readOnly reports whether the transaction was opened read-only. The layer
+	// enforces it itself rather than trusting the driver, so the guarantee holds
+	// on every dialect (see [DB.checkWritable]).
+	readOnly bool
 }

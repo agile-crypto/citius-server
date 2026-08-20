@@ -236,11 +236,13 @@ func TestNewDB_WrapsHandle(t *testing.T) {
 	before := sqlDB.Stats().MaxOpenConnections
 
 	opts := getOpts(WithLimit(7), WithMaxOpenConns(99))
-	db := newDB(g, DBNameSQLite, opts)
+	db := newDB(g, DBNameSQLite, opts, nil)
 
 	require.Same(t, g, db.underlying)
 	require.Equal(t, DBNameSQLite, db.dbName)
 	require.Equal(t, opts, db.opts)
+	require.Nil(t, db.tx, "a handle built outside a transaction carries no transaction config")
+	require.False(t, db.IsTx())
 	require.Equal(t, before, sqlDB.Stats().MaxOpenConnections,
 		"newDB must not apply pool configuration")
 }

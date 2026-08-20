@@ -915,9 +915,9 @@ The DB layer provided in the `db` package must handle `create_time` and `update_
 
 **Implementation**
 
-`DoTx` spawns a transaction and scopes it to a `txDB` handle, which lives only for the duration
-of that transaction. `txDB` wraps the `db` handle the caller used, over the same connection, and
-adds the two values that are properties of the transaction rather than of the connection:
+`DoTx` spawns a transaction and scopes it to a new `DB` handle over the same connection, which
+lives only for the duration of that transaction. That handle carries the two values that are
+properties of the transaction rather than of the connection:
 
 ```go
 type txConfig struct {
@@ -926,15 +926,22 @@ type txConfig struct {
 }
 ```
 
-The distinction is carried by the type, not by a flag: `db.IsTx()` is always false and
-`txDB.IsTx()` is always true. `Writer.Now(ctx)` resolves to `txDB.txStartTime` inside a
-transaction and to the current statement time outside one, and the read-only guard consults
-`txDB.readOnly`. Neither value is an option: an option is something a caller may omit, and a
-transaction always has a start time and a read-only setting.
+The handle holds it as a **pointer**, and its presence *is* the answer to `IsTx()`: nil outside a
+transaction, non-nil inside one. That is deliberate — a separate boolean could disagree with the
+configuration beside it, leaving a handle that reports a transaction but has no start time to
+give `Now(ctx)`. With a pointer that state is not expressible.
 
-Both types satisfy `ReadWriter`, and `txDB` is unexported, so the difference is invisible outside
-the package — a repository method receives a handle and cannot tell, which is what lets it run
-standalone or enlisted in an orchestrator's transaction with no change.
+`Writer.Now(ctx)` resolves to `txStartTime` inside a transaction and to the current statement time
+outside one, and the read-only guard consults `readOnly`. Neither value is an option: an option is
+something a caller may omit and the layer may default, whereas a transaction always has a start
+time and always is or is not read-only. Both are therefore required fields, set once, by the only
+code that may set them — the transaction plumbing, on the handle it hands the handler.
+
+Only that path constructs a transaction-scoped handle, so "am I in a transaction" is a property of
+the value a method received rather than something inferred from the connection underneath it.
+Inferring it from the connection pool answers a different question whenever handle and connection
+were not built together, which is how a handle can end up believing it is outside a transaction
+while executing inside one.
 
 The start time is computed once, immediately after the transaction begins, on the transaction's
 own handle:
