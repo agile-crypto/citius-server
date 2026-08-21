@@ -1,4 +1,4 @@
-# `internal/db` — Persistent Storage Layer Specification (v2)
+# `internal/dbv2` — Persistent Storage Layer Specification (v2)
 
 The implementation contract for the citius-server persistent storage abstraction: a
 super-GORM read/write layer over PostgreSQL, driver-agnostic by construction.
@@ -26,7 +26,7 @@ every open design question.
    machines, outbox relays, saga orchestration, or business rules — only the primitives that make
    those implementable correctly above it.
 
-**Import policy.** `internal/db` may import `internal/core`, `internal/errors`, the generated
+**Import policy.** `internal/dbv2` may import `internal/core`, `internal/errors`, the generated
 `gen/go/server/store` protos, the stdlib, `gorm.io/*`, `gormigrate`, `mattn/go-sqlite3`, and the
 KMS-wrapping library. It must **not** import any domain package (`key`, `policy`, `provider`, `service`,
 `app`, `template`, `storage`). Drivers (`gorm.io/driver/postgres`, `…/sqlite`) are selected at
@@ -82,7 +82,7 @@ internal/
 │   └── verify.go        VerifyChain(entries, head) — pure function
 ```
 
-**Note about oplog/db dependencies**: The audit subsystem is split across two packages along the line between *what an entry is* and *how an entry is stored*. If oplog storage is part of the `oplog` package, then there is an import cycle (`oplog` imports `db` for storage of oplogs, `db` imports `oplog` for transactions audit). As a result, the `db` package contains anything that relates to oplog storage, while `oplog` contains the business logic for audit (creation, chain computation, etc.). The `db` package imports the `oplog` package. Also, **create/update/delete operation on oplogs should not generate oplogs**. 
+**Note about oplog/db dependencies**: The audit subsystem is split across two packages along the line between *what an entry is* and *how an entry is stored*. If oplog storage is part of the `oplog` package, then there is an import cycle (`oplog` imports `dbv2` for storage of oplogs, `dbv2` imports `oplog` for transactions audit). As a result, the `dbv2` package contains anything that relates to oplog storage, while `oplog` contains the business logic for audit (creation, chain computation, etc.). The `dbv2` package imports the `oplog` package. Also, **create/update/delete operation on oplogs should not generate oplogs**. 
 
 ---
 
@@ -153,7 +153,7 @@ passed separately so a handler body makes explicit which statements read and whi
 
 ### 3.5 `Ticketer` — per-domain sequencing (see §7.3)
 
-**Declared and implemented in `internal/db`** (`ticket.go`); ticket rows are persisted and
+**Declared and implemented in `internal/dbv2`** (`ticket.go`); ticket rows are persisted and
 redeemed through `Reader`/`Writer`
 
 **Role.** Allocates and redeems the gap-free, per-domain version numbers that order the audit
@@ -171,7 +171,7 @@ transaction. In other words, for every operation that mutate the state, the **la
 
 ### 3.6 `Oplog` — audit log append and verification (see §7)
 
-**Declared and implemented in `internal/db`** (`oplog_store.go`). It is the persistence half of
+**Declared and implemented in `internal/dbv2`** (`oplog_store.go`). It is the persistence half of
 the audit subsystem; it delegates entry construction, wrapping, hashing and chain checking to the `internal/oplog` package (§2.1).
 
 **Role.** Writes audit entries inside the caller's transaction and verifies the hash chain. It
@@ -925,8 +925,8 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 | **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
 | **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer`, hook transaction contract with `WithHooksRetries` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
-| **3a — Audit structure** | Leaf `internal/db/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
-| **3b — Audit persistence** | In `internal/db`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
+| **3a — Audit structure** | Leaf `internal/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
+| **3b — Audit persistence** | In `internal/dbv2`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
 | **4 — Schema and bootstrap** | `Migrator` with advisory-lock single-runner, dirty-state reporting, `WithPreMigrationHook`, per-domain oplog table creation and idempotent ticket seeding | Ticket seeding depends on `WithOnConflict` and the advisory lock; runtime ticketing depends on seeding |
 | **5 — Operational** | `SwapSafeDB`/`Swap`, `CircuitBreaker` wiring, `WithQueryTimeout`, advisory-lock API, replica routing with `WithPrimary`/`WithLSNWait` | Multi-replica and multi-node safety, on top of a correct core |
 | **6 — Ergonomics** | `LookupWhere`, `Query`, `Exec`, `ScanRows`, `WithLimit`/`WithOrder`, `WithLockForUpdate` | Removes the remaining pressure to reach for `Escape` |
@@ -936,7 +936,7 @@ Three cross-cutting acceptance conditions:
 1. No `Reader`/`Writer` signature exposes `*gorm.DB` — only `Escape` does.
 2. A `gomock`-generated `ReadWriter` must be sufficient to unit-test any repository. If a
    repository needs to type-assert to a concrete type, the interface is wrong.
-3. `internal/db/oplog` imports nothing from `internal/db`, and no `gorm.io/*` package. Enforce it
+3. `internal/oplog` imports nothing from `internal/dbv2`, and no `gorm.io/*` package. Enforce it
    in CI (an import-boundary lint or a `go list -deps` assertion), because this is the constraint
    that keeps §2.1 true and it is silently easy to violate with one convenience import.
 
@@ -950,7 +950,7 @@ One design objective is that every record/row created or updated during a transa
 
 The use of `default:current_timestamp` in GORM tags is not enough, even with Postgres. If multiple records are created within the same TX, they will not have the same associated timestamp. **Thus, `create_time` and `update_time` timestamps must be handled by the application logic**. To enforce this, we follow the following rule: `create_time` and `update_time` fields are required to be `NOT NULL` with **no default value**. 
 
-The DB layer provided in the `db` package must handle `create_time` and `update_time` transparently. For any schema having a `create_time` (resp. `update_time`) field, it will be set by the layer upon creation (resp. update). Records created/updated in the same transaction must have the same timetamps. 
+The DB layer provided in the `dbv2` package must handle `create_time` and `update_time` transparently. For any schema having a `create_time` (resp. `update_time`) field, it will be set by the layer upon creation (resp. update). Records created/updated in the same transaction must have the same timetamps. 
 
 **Implementation**
 
