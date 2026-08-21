@@ -479,6 +479,7 @@ All testcases for `Create` must run with a single value and an array of values.
 | 12.2.15 | `TestUpdate_ArrayOfValues_Fails` | Supplying an array of values to `Update` should fail with `errors.IsInvalidArgument`. | P1 [IMPLEMENTED] |
 | 12.2.16 | `TestUpdate_WithHook_SharesTransactionTimestamp` | An `Update` carrying a write hook, issued outside any caller transaction, runs in a transaction the layer opens itself: the updated row's `update_time` equals the `create_time` of a row the hook writes. The `Update` counterpart of 12.1.17. | P2 [IMPLEMENTED] |
 | 12.2.17 | `TestUpdate_WithHook_ErrorRollsBackAllWrite` | The before-write hook creates a row, the statement updates a row (failing on a stale version guard), and the after-write hook creates another row. Four subtests: a failure in the before-write hook, in the statement, and in the after-write hook each leave **none** of the three effects behind — including the hooks' own rows, so a rollback that spared them would be caught; when all three succeed, all three effects are visible. Each hook writes its row *before* returning its error, so the rollback has something of the hook's own to undo. | P2 [IMPLEMENTED] |
+| 12.2.18 | `TestUpdate_MissingPrimaryKey_Fails` | Supplying a value with no primary set must fail | P1 [IMPLEMENTED] |
 
 ### 12.3 `Delete` / `DeleteWhere`
 

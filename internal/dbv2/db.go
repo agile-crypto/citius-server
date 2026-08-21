@@ -1131,6 +1131,15 @@ func (db *DB) setCreateAndUpdateTime(ctx context.Context, value any, op errors.O
 	return nil
 }
 
+func hasPrimaryKeySet(sch *schema.Schema, rv reflect.Value) bool {
+	for _, f := range sch.PrimaryFields {
+		if _, isZero := f.ValueOf(context.Background(), rv); !isZero {
+			return true
+		}
+	}
+	return false
+}
+
 // Update implements [Writer.Update]: it writes value back by primary key.
 //
 // Returns CodeStaleVersion when [WithVersion] is supplied and the statement
@@ -1189,6 +1198,12 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 		return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeInvalidArgument))
 	}
 
+	// require primary key to be set
+	if !hasPrimaryKeySet(sch, rv) {
+		return errors.New(ctx, op, errors.CodeInvalidArgument,
+			"value must have a primary key set for update")
+	}
+
 	// check that the version column exists if WithVersion is set
 	if opts.withVersion != nil {
 		if versionField := sch.LookUpField(opts.withVersionColumn); versionField == nil {
@@ -1196,6 +1211,7 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 				"version column %q does not match any for schema %s", opts.withVersionColumn, sch.Name)
 		}
 	}
+
 	// Built before the pipeline starts so that a malformed field mask is rejected
 	// without the before-write hook having already run.
 	payload, err := db.updatePayload(ctx, op, sch, rv, opts)

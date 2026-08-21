@@ -3630,6 +3630,30 @@ func TestUpdate_WithHook_ErrorRollsBackAllWrite(t *testing.T) {
 	})
 }
 
+// 12.2.18 - Update requires a primary key to be set in the supplied value
+func TestUpdate_MissingPrimaryKey_Fails(t *testing.T) {
+	ctx := context.Background()
+	db, g := setupDB(t)
+	roles := mustCreateDefaultRoles(t, db.underlying)
+	user := mustCreateUser(t, g, newUser("Alice", roles[0].Name))
+
+	// Clone the user and remove the primary key to simulate a missing primary key scenario
+	updatedUser := &User{
+		User: &testhelper.User{
+			PublicId: "",
+			Name:     user.Name,
+			Version:  user.Version,
+			Email:    "missingPrimaryKey@example.com",
+		},
+	}
+	err := db.Update(ctx, updatedUser)
+	require.Error(t, err)
+	require.True(t, errors.IsInvalidArgument(err), "want invalid argument, got %v", err)
+	fetchedUser := requireUserRow(t, g, user.PublicId)
+	require.NotNil(t, fetchedUser)
+	require.Equal(t, user, fetchedUser, "the row must be unchanged")
+}
+
 // 12.3.14 — the Delete counterpart of 12.1.18.
 func TestDelete_WithHook_ErrorRollsBackAllWrite(t *testing.T) {
 	ctx := context.Background()

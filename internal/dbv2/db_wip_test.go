@@ -367,3 +367,62 @@ func Test_ScanNoPoint(t *testing.T) {
 	require.NoError(t, tx.Error)
 	require.Equal(t, 1, len(users0))
 }
+
+func Test_Value_AfterUpdate(t *testing.T) {
+	ctx := context.Background()
+	db, gormDb := setupDB(t)
+	defer db.Close()
+	_, _ = mustCreateSampleUsersWithRoles(t, gormDb)
+	user := newUser("UpdateTestUser", "admin")
+	err := db.Create(ctx, user)
+	require.NoError(t, err)
+	require.NotNil(t, user.CreateTime)
+	require.NotNil(t, user.UpdateTime)
+	t.Logf("User before update: %v", user)
+	newUser := user
+	version := newUser.Version
+	err = db.Update(ctx, newUser, WithVersion(&version), WithNullPaths("create_time"))
+	require.NoError(t, err)
+	t.Logf("User after update: %v", newUser)
+	t.Logf("update_time: %v", newUser.UpdateTime)
+	var user2 User
+	err = db.LookupByID(ctx, &user2, user.PublicId)
+	require.NoError(t, err)
+	t.Logf("update_time: %v", user2.UpdateTime)
+	t0 := time.Now().Add(time.Second * 200)
+	t.Logf("t0: %v", t0.Unix())
+	require.NotEqual(t, t0, user2.UpdateTime.AsTime())
+	tx := gormDb.Model(&user2).Updates(map[string]any{"update_time": t0, "version": 3})
+	require.NoError(t, tx.Error)
+	if user2.UpdateTime != nil {
+		t.Logf("update_time: %v", user2.UpdateTime.AsTime().Unix())
+		t.Logf("version: %v", user2.Version)
+	}
+	require.Equal(t, t0.UTC(), user2.UpdateTime.AsTime())
+}
+
+func Test_UpdateWhere(t *testing.T) {
+	ctx := context.Background()
+	db, gormDb := setupDB(t)
+	defer db.Close()
+	_, roles := mustCreateSampleUsersWithRoles(t, gormDb)
+	var role Role
+	var adminRole Role
+	for _, r := range roles {
+		if r.Name == "user" {
+			role = *r
+		}
+		if r.Name == "admin" {
+			adminRole = *r
+		}
+	}
+	var rowsAffected int64
+	user := &User{
+		User: &testhelper.User{
+			RoleId: role.PublicId,
+		},
+	}
+	err := db.Update(ctx, user, WithWhereClause("role_id = ?", adminRole.PublicId), WithReturnRowsAffected(&rowsAffected))
+	require.NoError(t, err)
+	t.Logf("Rows updated: %v", rowsAffected)
+}
