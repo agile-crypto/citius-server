@@ -690,11 +690,11 @@ err := rw.DoTx(ctx, func(ctx context.Context, r db.Reader, w db.Writer) error {
     t, err := tk.GetTicket(ctx, "key")
     if err != nil { return err }
 
-    var opKey, opVer pbs.Operation
+    var opKey, opVer oplog.Operation
     if err := w.Create(ctx, key,        db.WithOperation(&opKey)); err != nil { return err }
     if err := w.Create(ctx, keyVersion, db.WithOperation(&opVer)); err != nil { return err }
 
-    _, err = ol.Append(ctx, w, t, []*pbs.Operation{&opKey, &opVer},
+    _, err = ol.Append(ctx, w, t, []*oplog.Operation{&opKey, &opVer},
         db.WithOplogMetadata(map[string]string{"actor": actorID, "request_id": reqID}))
     return err
 }, db.WithBackoff(db.ExpBackoff{Base: 5 * time.Millisecond, Cap: time.Second}))
@@ -818,7 +818,7 @@ additive, not a replacement.
 | Option | What it enables | Where it is used |
 |---|---|---|
 | `WithDomain(domain)` | Selects the shard: the entry/metadata/ticket tables, the `version` ordering scope, and the hash chain (default `global`) | Every oplog call. One domain per package or per group of resources that must be mutually ordered |
-| `WithOperation(*pbs.Operation)` | Fills a caller-owned operation descriptor (op type, resolved table name, encoded value, field masks) instead of writing an entry, so several mutations can be emitted as **one entry per transaction**. Filled before `WithAfterWrite` runs, so the hook may act on it | Multi-mutation transactions — the recommended default. Mutually exclusive with `WithOplog` |
+| `WithOperation(*oplog.Operation)` | Fills a caller-owned operation descriptor (op type, resolved table name, encoded value, field masks) instead of writing an entry, so several mutations can be emitted as **one entry per transaction**. Filled before `WithAfterWrite` runs, so the hook may act on it | Multi-mutation transactions — the recommended default. Mutually exclusive with `WithOplog` |
 | `WithOplog()` | Acquires a ticket, builds a one-operation entry, appends and redeems, all in the write's transaction | Genuinely single-mutation transactions only. Mutually exclusive with `WithOperation`, `WithBeforeWrite` and `WithAfterWrite` — it is itself a fixed pair of hooks performing the audit write |
 | `WithOplogMetadata(map[string]string)` | Attaches queryable key/value context (actor, request id, scope) to the entry; included in the chain hash, so it is as tamper-evident as the payload | `Oplog.Append`, and per-write when using `WithOplog` |
 | `WithOplogKeyID(keyID)` | Per-operation override of the wrapping key | Key-rotation windows |

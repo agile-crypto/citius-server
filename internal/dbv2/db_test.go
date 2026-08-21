@@ -183,7 +183,7 @@ func TestNew_UnreachableTarget_Unavailable(t *testing.T) {
 func TestNew_ResolvesOptions(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := New(ctx, sqlite.Open(t.TempDir()+"/opts.db"),
+	db, err := New(ctx, sqlite.Open(testDBPath(t, "opts")),
 		WithMaxOpenConns(4),
 		WithMaxIdleConns(3),
 		WithConnMaxLifetime(90*time.Second),
@@ -206,7 +206,7 @@ func TestNew_ResolvesOptions(t *testing.T) {
 func TestNew_AppliesPoolConfiguration(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := New(ctx, sqlite.Open(t.TempDir()+"/pool.db"), WithMaxOpenConns(5))
+	db, err := New(ctx, sqlite.Open(testDBPath(t, "pool")), WithMaxOpenConns(5))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -336,6 +336,195 @@ func TestDB_Escape_HandleIsUsable(t *testing.T) {
 func TestDB_IsTx_FalseOutsideTransaction(t *testing.T) {
 	db, _ := setupDB(t)
 	require.False(t, db.IsTx())
+}
+
+// ---------------------------------------------------------------------------
+// §10 — Open
+// ---------------------------------------------------------------------------
+//
+// Open is New with the dialector built from a DBName and a URL. The cases below
+// therefore assert what only Open can get wrong — the dialector it selects, and
+// the names it refuses — plus the two properties a caller relies on reaching the
+// *returned handle* whichever constructor was used, since a wrapper that resolved
+// options and then dropped them would satisfy New's cases alone.
+
+// openTarget is one dialect the Open cases run against.
+//
+// Open's whole job is turning a DBName and a URL into the right dialector, so a
+// case that only ever passes DBNameSQLite leaves half of it unasserted. The
+// PostgreSQL target skips itself unless POSTGRES=1, following §13's [PG]
+// convention, and reads the same environment as [setupPostgresDB].
+type openTarget struct {
+	name   string
+	dbName DBName
+	// dsn is a func so the SQLite target gets a fresh temporary file per subtest
+	// and the PostgreSQL one can skip before touching anything.
+	dsn func(t *testing.T) string
+}
+
+// openTargets returns the dialects to drive an Open case over.
+func openTargets() []openTarget {
+	return []openTarget{
+		{"SQLite", DBNameSQLite, func(t *testing.T) string {
+			return testDBPath(t, "open")
+		}},
+		{"PostgreSQL", DBNamePostgres, func(t *testing.T) string {
+			if !postgresEnabled() {
+				t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
+			}
+			return postgresDSN()
+		}},
+	}
+}
+
+// 10.18 — a valid DSN yields a live handle of the requested dialect.
+func TestOpen_Success(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range openTargets() {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(ctx, tc.dbName, tc.dsn(t))
+			require.NoError(t, err)
+			require.NotNil(t, db)
+			t.Cleanup(func() { _ = db.Close() })
+
+			require.Equal(t, tc.dbName, db.dbName,
+				"the handle must carry the dialect it was opened for: error classification reads it")
+			require.NoError(t, db.Ping(ctx), "Open must return a live handle, as New does")
+		})
+	}
+}
+
+// 10.18b — an unusable DSN fails with a nil handle rather than a dead one, for
+// each dialect Open can build.
+func TestOpen_InvalidDSN_Fails(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name   string
+		dbName DBName
+		dsn    string
+	}{
+		// A directory is a path SQLite can neither open nor create.
+		{"SQLite", DBNameSQLite, t.TempDir()},
+		{"PostgreSQL", DBNamePostgres,
+			"host=127.0.0.1 port=1 user=nobody password=nobody dbname=nothing sslmode=disable connect_timeout=2"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(ctx, tc.dbName, tc.dsn)
+
+			require.Error(t, err)
+			require.Nil(t, db, "a caller must never hold a handle that was never live")
+		})
+	}
+}
+
+// 10.19 — an unrecognized DBName is refused with CodeInvalidArgument and a nil
+// handle, rather than defaulting to a dialect the caller did not ask for.
+func TestOpen_UnknownDBName_InvalidArgument(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name   string
+		dbName DBName
+	}{
+		{"DBNameUnknown", DBNameUnknown},
+		{"out of range", DBName(99)},
+		{"negative", DBName(-1)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				db, err := Open(ctx, tc.dbName, testDBPath(t, "unknown"))
+				require.Error(t, err)
+				require.Nil(t, db, "a caller must never hold a handle of no dialect")
+				require.True(t, errors.IsInvalidArgument(err), "want invalid argument, got %v", err)
+			})
+		})
+	}
+}
+
+// 10.20 — construction options survive the extra hop through Open and land on the
+// returned handle's opts. The counterpart of 10.4.
+func TestOpen_ResolvesOptions(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range openTargets() {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(ctx, tc.dbName, tc.dsn(t),
+				WithMaxOpenConns(4),
+				WithMaxIdleConns(3),
+				WithConnMaxLifetime(90*time.Second),
+				WithSlowQueryThreshold(75*time.Millisecond),
+				WithQueryTimeout(6*time.Second),
+				WithOplogKeyID("kid-1"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+
+			require.Equal(t, 4, db.opts.withMaxOpenConns)
+			require.Equal(t, 3, db.opts.withMaxIdleConns)
+			require.Equal(t, 90*time.Second, db.opts.withConnMaxLifetime)
+			require.Equal(t, 75*time.Millisecond, db.opts.withSlowQueryThreshold)
+			require.Equal(t, 6*time.Second, db.opts.withQueryTimeout)
+			require.Equal(t, "kid-1", db.opts.withOplogKeyID)
+		})
+	}
+}
+
+// 10.21 — the pool settings reach sql.DB through Open, not merely db.opts. The
+// counterpart of 10.5: asserting the option struct alone would not catch a value
+// that is resolved and then never applied.
+func TestOpen_AppliesPoolConfiguration(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range openTargets() {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(ctx, tc.dbName, tc.dsn(t),
+				WithMaxOpenConns(5), WithMaxIdleConns(2))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+
+			sqlDB, err := db.underlying.DB()
+			require.NoError(t, err)
+			require.Equal(t, 5, sqlDB.Stats().MaxOpenConnections)
+		})
+	}
+}
+
+// 10.22 — a query issued through a DB built by New produces a record, proving the
+// logger is wired into the GORM config rather than merely constructed.
+func TestNew_InstallsLogger(t *testing.T) {
+	ctx := context.Background()
+	buf, logger := captureLogs(t, slog.LevelDebug)
+
+	// The default logger is resolved at option-resolution time, so capture must be
+	// installed before New runs.
+	//
+	// New is called directly, with a dialector, rather than through Open: the case
+	// is that *New* installs the logger, and routing through a wrapper would leave
+	// that unasserted if the wiring ever moved.
+	db, err := New(ctx, sqlite.Open(t.TempDir()+"/logger.db"), WithDebug(), WithLogger(logger))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	require.NoError(t, db.Escape(ctx, func(g *gorm.DB, _ ...Option) error {
+		return g.Exec("SELECT 1").Error
+	}))
+
+	recs := decodeRecords(t, buf)
+	require.NotEmpty(t, recs, "New must install the slog-backed GORM logger")
+
+	found := false
+	for _, r := range recs {
+		if r.Msg == LogMsgQuery || r.Msg == LogMsgSlowQuery || r.Msg == LogMsgQueryError {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "no statement record emitted:\n%s", buf.String())
 }
 
 // ---------------------------------------------------------------------------
@@ -2983,10 +3172,10 @@ func TestDoTx_UnsupportedIsolation_NotImplemented(t *testing.T) {
 // driver and fails ROLLBACK on demand instead.
 func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 	ctx := context.Background()
-	buf := captureLogs(t, slog.LevelDebug)
+	buf, logger := captureLogs(t, slog.LevelDebug)
 
 	fail, dialector := failRollbackDialector(t)
-	db, err := New(ctx, dialector)
+	db, err := New(ctx, dialector, WithLogger(logger))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

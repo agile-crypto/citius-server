@@ -134,7 +134,7 @@ structure or interacting fields.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 4.1.1 | `TestConstructionOptions_SetFields` | Table-driven over `WithMaxOpenConns`, `WithMaxIdleConns`, `WithConnMaxLifetime`, `WithSlowQueryThreshold`, `WithQueryTimeout`, `WithOplogKeyID`: each sets its field and touches no other. | P0 [IMPLEMENTED] |
+| 4.1.1 | `TestConstructionOptions_SetFields` | Table-driven over `WithMaxOpenConns`, `WithMaxIdleConns`, `WithConnMaxLifetime`, `WithSlowQueryThreshold`, `WithQueryTimeout`, `WithOplogKeyID`: each sets its field and touches no other. Asserted by *building* the expected set — the defaults with the one field the option owns applied — and comparing the whole struct, so a field left unset and a field wrongly touched both fail the same comparison. | P0 [IMPLEMENTED] |
 | 4.1.2 | `TestWithReadReplicas_StoresDialectors` | Stores all dialectors in order; called with no arguments it yields an empty, non-nil slice. | P0 [IMPLEMENTED] |
 | 4.1.3 | `TestWithCircuitBreaker_StoresBreaker` | The `stubBreaker` is retrievable and identical. | P0 [IMPLEMENTED] |
 | 4.1.4 | `TestWithDebug_SetsFlag` | Sets `withDebug`; unset by default. | P0 [IMPLEMENTED] |
@@ -195,7 +195,7 @@ structure or interacting fields.
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
 | 4.7.1 | `TestWithDomain_OverridesDefault` | Overrides `"global"`; absent, the default stands. | P0 [IMPLEMENTED] |
-| 4.7.2 | `TestWithOperation_StoresPointer` | Stores the caller's `*pbs.Operation` by reference, since the layer fills it in place. | P0 [IMPLEMENTED] |
+| 4.7.2 | `TestWithOperation_StoresPointer` | Stores the caller's `*oplog.Operation` by reference, since the layer fills it in place. | P0 [IMPLEMENTED] |
 | 4.7.3 | `TestWithOplog_SetsFlag` | Sets the flag. | P0 [IMPLEMENTED] |
 | 4.7.4 | `TestWithOplogMetadata_StoresMap` | Stores the map; a nil map is stored as nil, not as an empty map. | P0 [IMPLEMENTED] |
 
@@ -243,7 +243,7 @@ for what that broader sweep would cover).
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
-| 5.1 | `TestWrapError_Nil` | `wrapError(ctx, op, nil)` returns nil. Every method funnels through it, so a non-nil return here would turn every success into a failure. | P0 [IMPLEMENTED] |
+| 5.1 | `TestWrapErrorIfNotNil_Nil` | `wrapErrorIfNotNil(ctx, op, dbName, nil)` returns nil. Every method funnels through it, so a non-nil return here would turn every success into a failure. | P0 [IMPLEMENTED] |
 | 5.2 | `TestWrapError_GORMSentinels` | Table-driven: `ErrRecordNotFound`→`CodeNotFound`, `ErrDuplicatedKey`→`CodeAlreadyExists`, `ErrForeignKeyViolated`→`CodeForeignKeyViolated`, `ErrInvalidData`/`ErrPrimaryKeyRequired`/`ErrModelValueRequired`/`ErrInvalidField`→`CodeInvalidArgument`. | P0 [IMPLEMENTED] |
 | 5.3 | `TestWrapError_UnknownError_CodeInternal` | A plain `errors.New("boom")` becomes `CodeInternal`. | P0 [IMPLEMENTED] |
 | 5.4 | `TestWrapError_PreservesExistingCode` | An `*errors.Error` with `CodeUnauthenticated` keeps that code — a meaning assigned deeper in the layer is never overwritten by a shallower wrap. | P0 [IMPLEMENTED] |
@@ -318,7 +318,10 @@ for what that broader sweep would cover).
 
 **File:** `logger_test.go`
 
-Uses `captureLogs` and asserts on the JSON records.
+Uses `captureLogs`, which returns a buffer and a `*slog.Logger` writing into it,
+and asserts on the JSON records. The logger is passed to the code under test with
+`WithLogger` rather than installed as the slog default, so the cases do not
+mutate process-wide state and can run in parallel with the rest of the suite.
 
 | # | Test | What it asserts | Phase |
 |---|---|---|:--:|
@@ -332,7 +335,6 @@ Uses `captureLogs` and asserts on the JSON records.
 | 9.8 | `TestGORMLogger_Trace_NeverPanics` | Table-driven over a nil `fc`, an `fc` returning empty SQL, and a zero `begin`: no panic. `Trace` runs on the statement path, where a logging failure must not become a query failure. | P0 [IMPLEMENTED] |
 | 9.9 | `TestGORMLogger_InfoWarnError_Emit` | Each forwards to the matching slog level with the message intact. | P0 [IMPLEMENTED] |
 | 9.10 | `TestGORMLogger_Debug_LogsStatementText` | With `WithDebug`, a normal statement's text is present in the output; without it, it is not emitted above Debug level. | P0 [IMPLEMENTED] |
-| 9.11 | `TestNew_InstallsLogger` | A query issued through a `DB` built by `New` produces a record, proving the logger is actually wired into the GORM config rather than merely constructed. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -359,6 +361,12 @@ Uses `captureLogs` and asserts on the JSON records.
 | 10.15 | `TestDB_IsTx_FalseOutsideTransaction` | A plain handle reports false. | P0 [IMPLEMENTED] |
 | 10.16 | `TestDB_Now_OutsideTransaction` | Returns a time within a small window of `time.Now().UTC()`. | P2 [IMPLEMENTED] |
 | 10.17 | `TestNew_WithReadReplicas_RegistersResolver` **[PG]** | With replicas configured, a read is served by a replica and a write by the primary. | P5 |
+| 10.18 | `TestOpen_Success` | A valid DSN yields a live handle carrying the dialect it was opened for — the value error classification reads. Driven over both dialects; the PostgreSQL subtest skips unless `POSTGRES=1`. | P0 [IMPLEMENTED] |
+| 10.18b | `TestOpen_InvalidDSN_Fails` | An unusable DSN — a directory for SQLite, a closed port for PostgreSQL — fails with a nil handle, so a caller can never hold a dead one. Runs on both dialects without a server. | P0 [IMPLEMENTED] |
+| 10.19 | `TestOpen_UnknownDBName_InvalidArgument` | `DBNameUnknown`, and any out-of-range or negative `DBName`, is refused with `CodeInvalidArgument` and a nil handle rather than defaulting to a dialect the caller did not ask for. | P0 [IMPLEMENTED] |
+| 10.20 | `TestOpen_ResolvesOptions` | Construction options survive the extra hop through `Open` and land on the returned handle's `opts`: pool sizes, lifetime, slow-query threshold, query timeout, key id. The counterpart of 10.4, over both dialects. | P0 [IMPLEMENTED] |
+| 10.21 | `TestOpen_AppliesPoolConfiguration` | The pool settings reach `sql.DB` through `Open`, not merely `db.opts`. The counterpart of 10.5, over both dialects. | P0 [IMPLEMENTED] |
+| 10.22 | `TestNew_InstallsLogger` | A query issued through a `DB` built by `New` — called directly with a dialector, not through `Open` — produces a record, proving the logger is actually wired into the GORM config rather than merely constructed. Lives with the other construction cases in `db_test.go`; it is about what `New` installs, not about the logger's own behaviour. | P0 [IMPLEMENTED] |
 
 ---
 
@@ -643,13 +651,13 @@ Every declared element of phase 0 maps to at least one test.
 | `Reader` (7 methods) | 1, 11 |
 | `Writer` (8 methods) | 1, 12, 12.5, 13, 14 |
 | `ReadWriter`, `TxHandler`, `Rows` | 1, 13, 11.4 |
-| `DB`, `New`, `newDB`, `Ping`, `Close`, `Escape` | 10 |
+| `DB`, `Open`, `New`, `newDB`, `Ping`, `Close`, `Escape` | 10 |
 | `SwapSafeDB`, `NewSwapSafe`, `Swap` | 15 |
 | `Option`, `options`, `getOpts`, `getOptsFrom` | 3 |
 | 34 option constructors | 4 |
 | `IsolationLevel`, `LockMode`, `OnConflict`, `ConflictAction` | 4.3.5, 4.3.6, 4.5.4 |
 | Hook and callback types | 4.4, 12.4 |
-| `wrapError`, `classifyDriverError` | 5 |
+| `wrapErrorIfNotNil`, `classifyDriverError` | 5 |
 | `defaultRetryable`, `isRetryable` | 6 |
 | `Backoff`, `ConstBackoff`, `ExpBackoff` | 7 |
 | `CircuitBreaker`, `CircuitState` | 8 |
@@ -659,7 +667,7 @@ Every declared element of phase 0 maps to at least one test.
 
 ### Phase 0 acceptance suite
 
-Sections 1, 2, 3, 4.1–4.8, 5, 6, 7.1–7.2, 8.1–8.2, 9, 10.1–10.16, 11.1, 11.3
+Sections 1, 2, 3, 4.1–4.8, 5, 6, 7.1–7.2, 8.1–8.2, 9, 10.1–10.16, 10.18–10.22, 11.1, 11.3
 (excluding limit/order/lock), 12.1 (excluding hooks and conflict), 12.3
 (excluding version and vet-for-write), 12.5 (excluding query timeout), 16
 (excluding version, forwarding and transaction cases).

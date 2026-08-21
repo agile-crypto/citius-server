@@ -153,40 +153,38 @@ func newTestWrapper(t *testing.T) wrapping.Wrapper {
 // 4.1.1 — each construction option sets its own field and touches no other.
 func TestConstructionOptions_SetFields(t *testing.T) {
 	tests := []struct {
-		name   string
-		opt    Option
-		assert func(t *testing.T, o options)
+		name string
+		opt  Option
+		// want mutates a copy of the defaults into the expected resolved set.
+		want func(o *options)
 	}{
-		{"WithMaxOpenConns", WithMaxOpenConns(42), func(t *testing.T, o options) {
-			require.Equal(t, 42, o.withMaxOpenConns)
+		{"WithMaxOpenConns", WithMaxOpenConns(42), func(o *options) {
+			o.withMaxOpenConns = 42
 		}},
-		{"WithMaxIdleConns", WithMaxIdleConns(9), func(t *testing.T, o options) {
-			require.Equal(t, 9, o.withMaxIdleConns)
+		{"WithMaxIdleConns", WithMaxIdleConns(9), func(o *options) {
+			o.withMaxIdleConns = 9
 		}},
-		{"WithConnMaxLifetime", WithConnMaxLifetime(3 * time.Minute), func(t *testing.T, o options) {
-			require.Equal(t, 3*time.Minute, o.withConnMaxLifetime)
+		{"WithConnMaxLifetime", WithConnMaxLifetime(3 * time.Minute), func(o *options) {
+			o.withConnMaxLifetime = 3 * time.Minute
 		}},
-		{"WithSlowQueryThreshold", WithSlowQueryThreshold(11 * time.Millisecond), func(t *testing.T, o options) {
-			require.Equal(t, 11*time.Millisecond, o.withSlowQueryThreshold)
+		{"WithSlowQueryThreshold", WithSlowQueryThreshold(11 * time.Millisecond), func(o *options) {
+			o.withSlowQueryThreshold = 11 * time.Millisecond
 		}},
-		{"WithQueryTimeout", WithQueryTimeout(5 * time.Second), func(t *testing.T, o options) {
-			require.Equal(t, 5*time.Second, o.withQueryTimeout)
+		{"WithQueryTimeout", WithQueryTimeout(5 * time.Second), func(o *options) {
+			o.withQueryTimeout = 5 * time.Second
 		}},
-		{"WithOplogKeyID", WithOplogKeyID("kid"), func(t *testing.T, o options) {
-			require.Equal(t, "kid", o.withOplogKeyID)
+		{"WithOplogKeyID", WithOplogKeyID("kid"), func(o *options) {
+			o.withOplogKeyID = "kid"
 		}},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := getOpts(tc.opt)
-			tc.assert(t, got)
+			want := getDefaultOptions()
+			tc.want(&want)
 
-			// "touches no other": every field but the one under test still matches
-			// the defaults, which the option-free baseline makes checkable in one
-			// comparison once the field is reset.
-			require.NotEqual(t, getDefaultOptions(), got,
-				"%s must change something", tc.name)
+			require.Equal(t, want, getOpts(tc.opt),
+				"%s must set its own field and leave every other at its default", tc.name)
 		})
 	}
 

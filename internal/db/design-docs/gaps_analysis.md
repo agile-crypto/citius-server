@@ -423,7 +423,7 @@ additive.
 | Option | Enables | Use where |
 |---|---|---|
 | `WithOplog()` | Writes a signed `OplogEntry` for this mutation in the same transaction | Single-mutation transactions |
-| `WithOperation(*pbs.Operation)` | Fills a caller-owned operation instead of writing an entry, so several mutations can be emitted as **one entry per transaction** | Multi-aggregate transactions (`Key` + `KeyVersion`) — the recommended default. Mutually exclusive with `WithOplog` |
+| `WithOperation(*oplog.Operation)` | Fills a caller-owned operation instead of writing an entry, so several mutations can be emitted as **one entry per transaction** | Multi-aggregate transactions (`Key` + `KeyVersion`) — the recommended default. Mutually exclusive with `WithOplog` |
 | `WithDomain(domain)` | Selects the log shard and the `version` ordering scope; table `oplog_entries_<domain>` (default `global`) | One domain per package/aggregate group; enables independent replay and replication per shard |
 | `WithOplogKeyID(keyID)` | Per-operation override of the MAC key | Key-rotation windows |
 | `WithTicket(*Ticket)` | Attaches a reserved version to the entry; redemption fails with `ErrTicketAlreadyRedeemed` when another transaction won | Every oplog write — this is what makes per-domain ordering gap-free |

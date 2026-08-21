@@ -2,6 +2,7 @@ package dbv2
 
 import (
 	"database/sql"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,7 +20,12 @@ func TestNameGORMDialector(t *testing.T) {
 	file := "test.db"
 	fileDsn := "file:" + file + "?cache=shared&mode=rwc"
 	db, err := sql.Open("sqlite3", fileDsn)
+
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = db.Close()
+		os.Remove(file)
+	})
 	dialector = sqlite.New(sqlite.Config{
 		DriverName: "sqlite3",
 		DSN:        fileDsn,

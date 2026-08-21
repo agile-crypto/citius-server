@@ -20,7 +20,7 @@ be realized. Cases that were implemented exactly as written are not listed.
 | P0/P1/P2 cases marked `[IMPLEMENTED]` | 249 |
 | P0/P1/P2 cases **not** implemented (see §3) | 0 |
 | Test files added | 9 |
-| Suite status | one known failure, 13.29 — see §4.6 |
+| Suite status | green — SQLite and `POSTGRES=1`, under `-race` |
 
 **Files.** As per the conventions of `testcases.md`, with one addition and one
 relocation, both explained in §2:
@@ -171,35 +171,82 @@ generic `FindWhere[T]` returns a **non-nil** empty slice. The stronger non-nil
 guarantee is the generic helper's, not the interface method's, which is why only
 16.6 asserts it.
 
-### 4.5 13.29 — the one failing test: `logRollbackFailure` never fires
+### 4.5 13.29 — resolved: `runInTx` no longer uses GORM's `Transaction`
 
-The case is specified and the code exists, but a probe shows the log line is never
-emitted: with the connection pool closed underneath an open transaction — a
-rollback that certainly fails — nothing is logged.
+*Previously recorded here as the suite's one known failure.* The diagnosis was
+right and the fix has since been applied, so the note is kept only to explain why
+the transaction code looks the way it does.
 
-`logRollbackFailure` inspects `session.Error`, and GORM's `Transaction` performs
+`logRollbackFailure` inspected `session.Error`, but GORM's `Transaction` performs
 the rollback on a *different* `*gorm.DB` instance: in its non-nested branch it
 does `tx := db.Begin(...)` and later `tx.Rollback()`, which `AddError`s onto `tx`,
-not onto the session the layer holds. The savepoint branch does record on the
-session (`db.RollbackTo(...)`), so the check works for nested transactions and is
-dead for top-level ones — the more common case by far.
+not onto the session the layer held. The savepoint branch did record on the
+session, so the check worked for nested transactions and was dead for top-level
+ones — the more common case by far.
 
-The fix is small: `runInTx` already receives that instance as the `tx` parameter
-of the `Transaction` callback, so capturing it in the closure and inspecting its
-`Error` after `Transaction` returns covers both branches. Recorded here rather
-than applied, since it is `runInTx` code the project owner is holding.
+The deeper problem was that `Transaction` **discards** the result of `Rollback`
+and `RollbackTo` altogether, so no arrangement of that API could report a failed
+rollback faithfully. `runInTx` now issues `BEGIN` / `COMMIT` / `ROLLBACK` itself
+(and `SAVEPOINT` / `ROLLBACK TO` for a nested transaction), captures the
+rollback's own error, logs it, and joins it onto the returned error as
+`CodeFailedRollback` — see §4.8.
 
-**This is the suite's single known failure.** `go test ./internal/dbv2/` reports
-13.29 and nothing else, on SQLite and with `POSTGRES=1` alike, under `-race` as
-well.
+The test also had to change: closing the pool underneath an open transaction does
+*not* break the rollback, since `database/sql` keeps the transaction's own
+connection alive until it finishes, so the original fixture would have passed
+against any implementation. 13.29 now provokes the failure from a wrapper driver
+(`failRollbackDialector`) that performs the real rollback and then reports an
+error.
 
-### 4.6 Cases whose assertion needed raw SQL rather than a Go value
+### 4.6 13.18–13.20 are implemented
+
+*Previously recorded in §6 as "P2 and unwritten".* All three nested-transaction
+cases exist and pass: `TestDoTx_Nested_WithNestedTransaction_InnerFailureIsRecoverable`,
+`TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` and
+`TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect`.
+
+### 4.7 Cases whose assertion needed raw SQL rather than a Go value
 
 | # | Note |
 |---|---|
 | 12.2.5, 12.2.6 | "The named column becomes NULL" cannot be observed from a scanned Go value, where `NULL` and `""` are the same zero value. The helper `itemNameIsNull` asks the database directly (`SELECT name IS NULL …`). |
 
 ---
+
+### 4.8 §9.11 moved to `db_test.go`, and `Open` gained its own cases
+
+`TestNew_InstallsLogger` is listed in `testcases.md` under §10 as 10.22 rather
+than under §9: it asserts what `New` wires into the GORM config, not how the
+logger behaves once wired, so it belongs with the other construction cases. §9's
+own cases drive `newGORMLogger` directly.
+
+`Open` had no cases of its own — every §10 case constructed through `New`, leaving
+the one thing `Open` does (turn a `DBName` and a URL into a dialector) unasserted.
+10.18–10.21 close that, and run over both dialects, with the PostgreSQL subtest
+skipping unless `POSTGRES=1`.
+
+`captureLogs` returns a buffer and a `*slog.Logger` rather than swapping the slog
+default, so the logger cases no longer mutate process-wide state; the code under
+test receives it through `WithLogger`.
+
+Test databases moved from `internal/dbv2/testdb/<TestName>.db` to the temporary
+directory Go gives each test. The old scheme wrote into the working tree, where a
+forgotten `os.Remove` showed up as an untracked file, and each helper had to
+remember its own cleanup — `provokeSQLiteBusy` had not. Its intended benefit, a
+database left behind for post-mortem inspection, never existed: the cleanup ran
+`os.Remove` unconditionally, and `t.Cleanup` fires on `t.Fatal` and on a panic
+too. `testDBPath(t, label)` now returns a path under `t.TempDir()`, and `label`
+only has to be unique within the test.
+
+### 4.9 A failed rollback carries two meanings
+
+`CodeFailedRollback` (24) is joined onto the error that ended the transaction
+rather than replacing it, so `IsFailedRollback` and the cause's own predicate both
+answer true — see 2.15 and 13.29. Retryability is inherited from the cause: a
+failed rollback is nearly always a connection that died, taking the server-side
+transaction with it, so the next attempt starts clean. A caller unwilling to
+replay a transaction whose undo is unconfirmed refuses it with `WithRetryable`
+(13.30).
 
 ## 5. Defects found by this suite
 
@@ -234,7 +281,8 @@ below were renamed with it; the numbers are unchanged, so a reader following
 | 13.19 | `TestDoTx_Nested_WithSavepoint_SuccessCommitsWithOuter` | `TestDoTx_Nested_WithNestedTransaction_SuccessCommitsWithOuter` |
 | 13.20 | `TestDoTx_WithSavepoint_OutsideTransaction_NoEffect` | `TestDoTx_WithNestedTransaction_OutsideTransaction_NoEffect` |
 
-Only 4.5.6 is implemented; 13.18–13.20 remain P2 and unwritten.
+All four are implemented: 4.5.6 in `options_test.go`, and 13.18–13.20 in
+`db_test.go`.
 
 ---
 

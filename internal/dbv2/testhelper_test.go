@@ -19,9 +19,9 @@ package dbv2
 //
 // # Test database
 //
-// Each test gets its own SQLite file under internal/dbv2/testdb/<TestName>.db,
-// auto-migrated for [User] and [Role] and removed when the test ends. SQLite is
-// not the deployment target; it is used because it exercises the same GORM and
+// Each test gets its own SQLite file under the temporary directory Go gives it,
+// auto-migrated for models listed in the variable [testModels] and removed with that directory when the
+// test ends. SQLite is not the deployment target; it is used because it exercises the same GORM and
 // database/sql paths without an external service. Behaviour that depends on
 // PostgreSQL semantics (advisory locks, ON CONFLICT targets, SQLSTATE 40001,
 // SKIP LOCKED, LSN waits) needs an integration test against Postgres instead, and
@@ -133,27 +133,24 @@ var testModels = []any{&User{}, &Role{}, &UserMetadata{}}
 // ---------------------------------------------------------------------------
 
 // testdbDir holds the per-test SQLite files.
-const testdbDir = "testdb"
-
-// testDBPath returns the SQLite path for the running test, suffixed with label
-// when a test needs more than one database (a Swap test needs two).
+// testDBPath returns a fresh SQLite path under the test's own temporary
+// directory, which Go removes when the test ends.
+//
+// label names the database within a test that needs more than one — a Swap test
+// needs two — and only has to be unique inside that test, since every call gets
+// a directory of its own.
 func testDBPath(t *testing.T, label string) string {
 	t.Helper()
 
-	if err := os.MkdirAll(testdbDir, 0o755); err != nil {
-		t.Fatalf("testDBPath: create %s: %v", testdbDir, err)
+	if label == "" {
+		label = "test"
 	}
-
-	safeName := strings.NewReplacer("/", "_", " ", "_", ":", "_").Replace(t.Name())
-	if label != "" {
-		safeName += "_" + label
-	}
-	return filepath.Join(testdbDir, safeName+".db")
+	return filepath.Join(t.TempDir(), label+".db")
 }
 
 // openTestDB opens a *[DB] against a per-test SQLite file through [Open],
-// auto-migrates [User], [Role] and [UserMetadata], and registers the cleanup that
-// closes the connection and deletes the file.
+// auto-migrates the models listed in [testModels], and registers the cleanup that
+// closes the connection.
 //
 // It goes through [Open] rather than wrapping a hand-built *gorm.DB so that the
 // suite exercises the same GORM configuration production does — error
@@ -168,9 +165,7 @@ func testDBPath(t *testing.T, label string) string {
 func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
 	t.Helper()
 
-	dbPath := testDBPath(t, label)
-
-	db, err := Open(context.Background(), DBNameSQLite, dbPath, opt...)
+	db, err := Open(context.Background(), DBNameSQLite, testDBPath(t, label), opt...)
 	if err != nil {
 		t.Fatalf("openTestDB(%q): open: %v", label, err)
 	}
@@ -179,10 +174,7 @@ func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
 		t.Fatalf("openTestDB(%q): AutoMigrate: %v", label, err)
 	}
 
-	t.Cleanup(func() {
-		_ = db.Close()
-		_ = os.Remove(dbPath)
-	})
+	t.Cleanup(func() { _ = db.Close() })
 
 	return db, db.underlying
 }
@@ -572,12 +564,9 @@ func failRollbackDialector(t *testing.T) (*atomic.Bool, gorm.Dialector) {
 	fail := registerFailRollback()
 	fail.Store(false)
 
-	dbPath := testDBPath(t, "failrollback")
-	t.Cleanup(func() { _ = os.Remove(dbPath) })
-
 	return fail, sqlite.New(sqlite.Config{
 		DriverName: failRollbackDriverName,
-		DSN:        dbPath,
+		DSN:        testDBPath(t, "failrollback"),
 	})
 }
 
@@ -718,17 +707,15 @@ var _ Backoff = (*stubBackoff)(nil)
 // ---------------------------------------------------------------------------
 
 // captureLogs redirects the default slog logger to a buffer for the duration of
-// the test and returns it, so logger tests can assert on emitted records.
+// the test. Returns the buffer and the slog logger. Tests can assert on emitted records,
+// through the buffer.
 //
 // level sets the minimum level captured; pass slog.LevelDebug to capture
 // everything the layer emits.
-func captureLogs(t *testing.T, level slog.Level) *bytes.Buffer {
+func captureLogs(t *testing.T, level slog.Level) (*bytes.Buffer, *slog.Logger) {
 	t.Helper()
 
 	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	return &buf
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
+	return &buf, logger
 }

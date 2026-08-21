@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
@@ -98,8 +97,8 @@ func TestGORMLogger_LogMode_ReturnsCopy(t *testing.T) {
 // 9.3 — a slow statement emits exactly one Warn record with the SQL, the elapsed
 // duration and the rows-affected count.
 func TestGORMLogger_Trace_SlowQuery_LogsWarn(t *testing.T) {
-	buf := captureLogs(t, slog.LevelDebug)
-	l := newGORMLogger(slog.Default(), 10*time.Millisecond, false)
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	l := newGORMLogger(logger, 10*time.Millisecond, false)
 
 	l.Trace(context.Background(), time.Now().Add(-50*time.Millisecond),
 		traceFn("SELECT 1", 3), nil)
@@ -116,8 +115,8 @@ func TestGORMLogger_Trace_SlowQuery_LogsWarn(t *testing.T) {
 // 9.4 — a failing statement emits exactly one Error record with the error text,
 // even when it was fast.
 func TestGORMLogger_Trace_Error_LogsError(t *testing.T) {
-	buf := captureLogs(t, slog.LevelDebug)
-	l := newGORMLogger(slog.Default(), time.Hour, false)
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	l := newGORMLogger(logger, time.Hour, false)
 
 	l.Trace(context.Background(), time.Now(), traceFn("INSERT INTO users", 0),
 		&vetError{msg: "boom"})
@@ -131,8 +130,8 @@ func TestGORMLogger_Trace_Error_LogsError(t *testing.T) {
 
 // 9.5 — a fast successful statement emits exactly one Debug record.
 func TestGORMLogger_Trace_Normal_LogsDebug(t *testing.T) {
-	buf := captureLogs(t, slog.LevelDebug)
-	l := newGORMLogger(slog.Default(), time.Hour, false)
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	l := newGORMLogger(logger, time.Hour, false)
 
 	l.Trace(context.Background(), time.Now(), traceFn("SELECT 1", 1), nil)
 
@@ -146,8 +145,8 @@ func TestGORMLogger_Trace_Normal_LogsDebug(t *testing.T) {
 // 9.6 — a slow *and* failing statement produces one record, not two: the error
 // classification wins.
 func TestGORMLogger_Trace_SlowAndError_LogsErrorOnly(t *testing.T) {
-	buf := captureLogs(t, slog.LevelDebug)
-	l := newGORMLogger(slog.Default(), time.Millisecond, false)
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	l := newGORMLogger(logger, time.Millisecond, false)
 
 	l.Trace(context.Background(), time.Now().Add(-time.Second),
 		traceFn("UPDATE users SET name = ?", 0), &vetError{msg: "boom"})
@@ -230,10 +229,10 @@ func TestGORMLogger_InfoWarnError_Emit(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := captureLogs(t, slog.LevelDebug)
+			buf, logger := captureLogs(t, slog.LevelDebug)
 			// Info is gated by the GORM level, so the logger must be at Info for
 			// all three to be emitted.
-			l := newGORMLogger(slog.Default(), DefaultSlowQueryThreshold, true)
+			l := newGORMLogger(logger, DefaultSlowQueryThreshold, true)
 
 			tc.emit(l)
 
@@ -244,53 +243,24 @@ func TestGORMLogger_InfoWarnError_Emit(t *testing.T) {
 	}
 
 	// The printf-style form GORM also uses must not corrupt the message.
-	buf := captureLogs(t, slog.LevelDebug)
-	newGORMLogger(slog.Default(), DefaultSlowQueryThreshold, true).Warn(ctx, "replicas: %d", 3)
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	newGORMLogger(logger, DefaultSlowQueryThreshold, true).Warn(ctx, "replicas: %d", 3)
 	require.Equal(t, "replicas: 3", requireOneRecord(t, buf).Msg)
 }
 
 // 9.10 — with WithDebug the statement text is present in the output; without it
 // a normal statement is not emitted above Debug level.
 func TestGORMLogger_Debug_LogsStatementText(t *testing.T) {
-	buf := captureLogs(t, slog.LevelDebug)
-	newGORMLogger(slog.Default(), time.Hour, true).
+	buf, logger := captureLogs(t, slog.LevelDebug)
+	newGORMLogger(logger, time.Hour, true).
 		Trace(context.Background(), time.Now(), traceFn("SELECT count(*) FROM users", 1), nil)
 
 	rec := requireOneRecord(t, buf)
 	require.Equal(t, "SELECT count(*) FROM users", rec.SQL)
 
 	// Above Debug level, the same statement produces nothing at all.
-	quiet := captureLogs(t, slog.LevelInfo)
-	newGORMLogger(slog.Default(), time.Hour, false).
+	quiet, logger := captureLogs(t, slog.LevelInfo)
+	newGORMLogger(logger, time.Hour, false).
 		Trace(context.Background(), time.Now(), traceFn("SELECT count(*) FROM users", 1), nil)
 	require.Empty(t, decodeRecords(t, quiet))
-}
-
-// 9.11 — a query issued through a DB built by New produces a record, proving the
-// logger is wired into the GORM config rather than merely constructed.
-func TestNew_InstallsLogger(t *testing.T) {
-	ctx := context.Background()
-	buf := captureLogs(t, slog.LevelDebug)
-
-	// The default logger is resolved at option-resolution time, so capture must be
-	// installed before New runs.
-	db, err := Open(ctx, DBNameSQLite, t.TempDir()+"/logger.db", WithDebug())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	require.NoError(t, db.Escape(ctx, func(g *gorm.DB, _ ...Option) error {
-		return g.Exec("SELECT 1").Error
-	}))
-
-	recs := decodeRecords(t, buf)
-	require.NotEmpty(t, recs, "New must install the slog-backed GORM logger")
-
-	found := false
-	for _, r := range recs {
-		if r.Msg == LogMsgQuery || r.Msg == LogMsgSlowQuery || r.Msg == LogMsgQueryError {
-			found = true
-			break
-		}
-	}
-	require.True(t, found, "no statement record emitted:\n%s", buf.String())
 }

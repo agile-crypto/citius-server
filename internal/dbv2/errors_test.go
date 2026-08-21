@@ -46,7 +46,7 @@ var dbNames []DBName = func() []DBName {
 
 // 5.1 — wrapErrorIfNotNil(nil) is nil. Every method funnels through it, so a
 // non-nil return here would turn every success into a failure.
-func TestWrapError_Nil(t *testing.T) {
+func TestWrapErrorIfNotNil_Nil(t *testing.T) {
 	for _, dbName := range dbNames {
 		require.NoError(t, wrapErrorIfNotNil(context.Background(), "dbv2.test", dbName, nil))
 	}
