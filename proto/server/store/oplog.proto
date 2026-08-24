@@ -26,9 +26,9 @@ message Ticket {
     // ID of the hash algorithm used to compute the prev_hash
     // @gotags: gorm:"not_null"
     string hash_algorithm = 5;
-    // @gotags: gorm:"not_null;default:current_timestamp"
+    // @gotags: gorm:"not_null"
     caas.timestamp.v1.Timestamp create_time = 6;
-    // @gotags: gorm:"not_null;default:current_timestamp"
+    // @gotags: gorm:"not_null"
     caas.timestamp.v1.Timestamp update_time = 7;
 }
 
@@ -36,9 +36,10 @@ message Ticket {
 // OplogEntry represents an entry in the operation log. 
 // Entries are persisted in the database and used for auditing and recovery purposes.
 message OplogEntry {
+    // Prefixed public ULID ("opl_…")
     // @gotags: gorm:"primary_key"
-    uint32 id = 1;
-    // @gotags: gorm:"not_null;default:current_timestamp"
+    string public_id = 1 [(buf.validate.field).string = {prefix: "opl_", min_len: 5}];
+    // @gotags: gorm:"not_null"
     caas.timestamp.v1.Timestamp create_time = 2;
     // Version number for oplog ordering per domain
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
@@ -46,7 +47,7 @@ message OplogEntry {
     // Domain associated with the oplog entry (eg. used for sharding)
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
     string domain = 4;
-    // Payload of the oplog entry
+    // Proto-encoded operations of the oplog entry
     // @gotags: gorm:"-" wrapping:"pt,payload"
     bytes payload = 5;
     // AEAD encrypted payload of the oplog entry
@@ -77,13 +78,13 @@ message Metadata {
     // Unique identifier for the metadata entry
     // @gotags: gorm:"primary_key"
     uint32 id = 1;
-    // @gotags: gorm:"not_null;default:current_timestamp"
+    // @gotags: gorm:"not_null"
     caas.timestamp.v1.Timestamp create_time = 2;
     // ID of the oplog entry to which belongs this metadata
     // @gotags: gorm:"not_null;uniqueIndex:metadata_oplog_entry_idx"
-    uint32 oplog_entry_id = 3;
-    // Metadata's key
-    // @gotags: gorm:"not_null"
+    string oplog_entry_id = 3;
+    // Metadata's key, unique per entry.
+    // @gotags: gorm:"not_null;uniqueIndex:metadata_oplog_entry_idx"
     string key = 4;
     // Metadata's value
     // @gotags: gorm:"not_null"

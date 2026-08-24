@@ -77,7 +77,7 @@ internal/
 ├── oplog/               audit structure and crypto — imported by db --> no db import
 │   ├── operation.go     Operation / Operations queue marshalling
 │   ├── entry.go         Entry value type, TableName(), accessors
-│   ├── hash.go          genesis(), EntryHash(), MetadataHash() — pure functions
+│   ├── hash.go          Genesis(), EntryHash(), MetadataHash() — pure functions
 │   ├── wrap.go          AEAD wrap / unwrap with AAD binding
 │   └── verify.go        VerifyChain(entries, head) — pure function
 ```
@@ -179,10 +179,10 @@ does **not** deliver, publish, or drain the log; those are application/infrastru
 
 | Method | Role |
 |---|---|
-| `Append(ctx, w Writer, t *Ticket, ops []*oplog.Operation, opt ...Option) (*oplog.Entry, error)` | Build, wrap, chain-hash and insert one entry for the operations of one transaction; redeem `t` in the same transaction. Returns the persisted entry (with its `EntryHash`) so a caller can anchor or log it. |
-| `Read(ctx, r Reader, domain string, from, to uint64, opt ...Option) ([]*oplog.Entry, error)` | Read a version range, unwrapping payloads. Used by verification, replay, and audit tooling. |
-| `VerifyChain(ctx, r Reader, domain string, from, to uint64, opt ...Option) (*oplog.ChainResult, error)` | Fetch the range and the domain head, then delegate to `oplog.VerifyChain`. `ErrDataLoss` on divergence. |
-| `Head(ctx, r Reader, domain string) (uint64, oplog.Hash, error)` | The domain's current version and chain head, read from the ticket row. |
+| `Append(ctx, w Writer, t *Ticket, ops []*oplog.Operation, opt ...Option) (*oplog.Entry, error)` | Build, wrap, chain-hash and insert one entry for the operations of one transaction; redeem `t` in the same transaction. Returns the persisted entry (with its `Hash`) so a caller can anchor or log it. |
+| `Read(ctx, r Reader, domain string, from, to uint32, opt ...Option) ([]*oplog.Entry, error)` | Read a version range, unwrapping payloads. Used by verification, replay, and audit tooling. |
+| `VerifyChain(ctx, r Reader, domain string, from, to uint32, opt ...Option) (*oplog.ChainResult, error)` | Fetch the range and the domain head, then delegate to `oplog.VerifyChain`. `ErrDataLoss` on divergence. |
+| `Head(ctx, r Reader, domain string) (uint32, oplog.Hash, error)` | The domain's current version and chain head, read from the ticket row. |
 
 `Append` requires a `Ticket`: an entry cannot be written without a reservation, which is what
 makes ordering structural rather than best-effort.
@@ -529,26 +529,29 @@ domain's sequence counter and whose head hash *is* the domain's chain head.
 
 ```
 oplog_tickets_<domain>
-  domain      text      primary key       -- redundant but explicit; one row
-  version     bigint    not null          -- last redeemed entry version; 0 when empty
-  head_hash   bytea     not null          -- entry_hash of entry `version`; genesis when 0
-  hash_alg    text      not null          -- crypto-agility marker
-  update_time timestamptz not null
+  id             serial      primary key
+  domain         text        not null unique  -- one row per domain
+  version        int         not null         -- last redeemed entry version; 0 when empty
+  prev_hash      bytea       not null         -- hash of entry `version`; genesis when 0
+  hash_algorithm text        not null         -- crypto-agility marker
+  create_time    timestamptz not null
+  update_time    timestamptz not null
 ```
 
 Protocol, per transaction:
 
 1. **Begin** the transaction (`DoTx`).
 2. **`GetTicket(ctx, domain)`** — reads the row and returns
-   `Ticket{Domain, Version: row.version + 1, PrevHash: row.head_hash, ObservedVersion: row.version}`.
+   `Ticket{Domain, Version: row.version, PrevHash: row.prev_hash, ObservedVersion: row.version}`.
    This is a plain read: it takes no lock, blocks nobody, and two concurrent transactions
    legitimately receive the same reservation.
 3. **Execute** the mutations, collecting `Operation`s (via `WithOperation`).
-4. **`Oplog.Append(ctx, w, ticket, ops)`** — wraps the payload, computes `entry_hash` from
+4. **`Oplog.Append(ctx, w, ticket, ops)`** — wraps the payload, computes `hash` from
    `ticket.PrevHash`, inserts the entry, and calls
    **`RedeemTicket(ctx, w, ticket, entryHash)`**, which executes
-   `UPDATE oplog_tickets_<d> SET version = t.Version, head_hash = $head WHERE version = t.ObservedVersion`.
-   Zero rows affected ⇒ `ErrTicketAlreadyRedeemed`.
+   `UPDATE oplog_tickets SET version = t.Version+1, prev_hash = $head WHERE domain = t.Domain AND version = t.Version`.
+   Zero rows affected ⇒ `ErrTicketAlreadyRedeemed`. The `domain` predicate is what makes the CAS
+   address the right row now that the primary key is a surrogate `id` rather than the domain.
 5. **Commit.** On `ErrTicketAlreadyRedeemed` the transaction rolls back and `DoTx` retries the
    whole unit of work — which re-reads the ticket and re-chains onto the winner's entry. The
    default retry classifier treats it as retryable.
@@ -560,7 +563,7 @@ cannot leave a numbered hole or an unlinked entry; and the unique index on
 assignment.
 
 **Seeding is mandatory and is a migration.** For each domain, a migration inserts
-`(domain, version = 0, head_hash = genesis(domain), hash_alg)` with
+`(domain, version = 1, prev_hash = genesis(domain), hash_algorithm)` with
 `ON CONFLICT DO NOTHING`, under the migration advisory lock (§3.9). A ticket row that does not
 exist cannot be optimistically locked; lazily creating it at runtime reintroduces the seeding
 race (#14). `GetTicket` on an unseeded domain returns `ErrTicketNotFound` and must not create
@@ -569,31 +572,32 @@ the row.
 ### 7.4 Entry structure
 
 ```
-oplog_entries_<domain>
-  id           text        primary key     -- prefixed ULID, "opl_…"
-  domain       text        not null
-  version      bigint      not null        -- ticket-allocated; unique(domain, version)
-  create_time  timestamptz not null        -- from Writer.Now(ctx); NOT db-defaulted
-  prev_hash    bytea       not null        -- entry_hash of version-1, or genesis
-  entry_hash   bytea       not null        -- see §7.5
-  hash_alg     text        not null        -- e.g. "SHA-256"
-  payload      bytea       not null        -- AEAD-wrapped, proto-encoded Operations
-  key_id       text        not null        -- wrapping key that produced `payload`
-  wrap_alg     text        not null        -- envelope algorithm identifier
+oplog_entries
+  public_id      text        primary key   -- prefixed ULID, "opl_…"
+  domain         text        not null      -- unique(domain, version)
+  version        int         not null      -- ticket-allocated; unique(domain, version)
+  create_time    timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
+  prev_hash      bytea       not null      -- hash of version-1, or genesis
+  hash           bytea       not null      -- see §7.5
+  hash_algorithm text        not null      -- e.g. "SHA-256"
+  data           bytea       not null      -- AEAD-wrapped, proto-encoded Operations
+  aead_key_id    text        not null      -- wrapping key that produced `data`
+  aead_algorithm text        not null      -- envelope algorithm identifier
 ```
 
 ```
 oplog_metadata_<domain>
   id             bigserial   primary key
-  oplog_entry_id text        not null      -- FK → oplog_entries_<domain>.id, ON DELETE CASCADE
+  oplog_entry_id text        not null      -- FK → oplog_entries_<domain>.public_id, CASCADE
   key            text        not null
   value          text        not null
                                             -- unique(oplog_entry_id, key)
 ```
 
-`create_time` is supplied by the layer from `Writer.Now(ctx)` and is a hash input, so it must not
-be produced by a database default or a GORM `autoCreateTime` tag — the value written and the value
-hashed must be the same value. It is authenticated payload, never a sort key: **ordering is by
+The unique constraint is on the **pair** `(oplog_entry_id, key)`, not on `oplog_entry_id` alone:
+an entry carries one value per key and as many keys as the caller attaches. 
+
+`create_time` is supplied by the layer from `Writer.Now(ctx)` and is a hash input. It does not define oplog ordering: **ordering is by
 `version` alone.**
 
 Entries and their metadata are **append-only**. No `update_time` column exists; the layer offers
@@ -750,21 +754,27 @@ each entry commits to its predecessor.
 ```
 genesis(domain)  = H( 0x00 ‖ lp("citius.oplog.genesis.v1") ‖ lp(domain) )
 
-entry_hash       = H( 0x01
+hash             = H( 0x01
                     ‖ lp(domain)
                     ‖ be64(version)
                     ‖ prev_hash
                     ‖ be64(create_time_unix_nano)
-                    ‖ lp(key_id) ‖ lp(wrap_alg)
+                    ‖ lp(aead_key_id) ‖ lp(aead_algorithm)
                     ‖ lp(payload)                 -- the ciphertext
                     ‖ metadata_hash )
 
 metadata_hash    = H( 0x03 ‖ Σ over pairs sorted by (key, value) of lp(key) ‖ lp(value) )
 ```
 
+`version` is a `uint32` on the wire and in the database, but is hashed as `be64`. The fixed 64-bit
+width is deliberate: widening the column later is then a schema change that leaves every existing
+hash valid, whereas hashing `be32` would tie the chain function to the current column width
+permanently. The entry `id` is deliberately **not** a hash input — it identifies the row, while
+`(domain, version)` identifies the entry's position, and only position needs to be authenticated.
+
 `lp(x)` is `be32(len(x)) ‖ x` — length-prefixing every variable-length field so no two distinct
 inputs can produce the same byte stream. The leading tag byte gives domain separation between
-genesis, entry, and metadata hashing. `H` is SHA-256; `hash_alg` records it in every row so the
+genesis, entry, and metadata hashing. `H` is SHA-256; `hash_algorithm` records it in every row so the
 function can be migrated without re-interpreting old entries.
 
 The chain covers the **ciphertext**, not the plaintext: verification, and detection of
@@ -772,7 +782,7 @@ truncation or reordering, therefore require no decryption key (R8). Someone hold
 `Reader` can prove the history is intact without being able to read it.
 
 `prev_hash` for `version = 1` is `genesis(domain)`. The domain's ticket row holds the
-`entry_hash` of the newest entry, so verification compares a recomputed chain against a value
+`hash` of the newest entry, so verification compares a recomputed chain against a value
 maintained by a *different* row under CAS — an inconsistency between the two is itself evidence.
 
 **What this does and does not give.** Recomputing `from..to` and matching each successor's
@@ -803,7 +813,7 @@ never `ErrInvalidArgument` — a payload that will not authenticate is a data-in
 The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog
 write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a
 silent plaintext write. `WithOplogKeyID` names the key the wrapper should use and may be
-overridden per operation for rotation windows; `key_id` and `wrap_alg` are recorded per entry so
+overridden per operation for rotation windows; `aead_key_id` and `aead_algorithm` are recorded per entry so
 entries written under a retired key remain readable. Key management, rotation schedules, and the
 KMS integration itself are outside the layer.
 
@@ -842,7 +852,7 @@ are contradictory and yield `ErrInvalidArgument`.
 Verification is split along the §2.1 line, and the split is deliberate — the fetch is trivial, the
 check is not:
 
-- `oplog.VerifyChain(entries, head)` — **pure**. Recomputes `entry_hash` for each entry, checks
+- `oplog.VerifyChain(entries, head)` — **pure**. Recomputes `hash` for each entry, checks
   that each entry's `prev_hash` equals its predecessor's recomputed hash, checks version
   contiguity, and checks the last recomputed hash against `head` when the range ends at the domain
   head. Returns a `ChainResult` reporting the range verified, the recomputed head, and the first
