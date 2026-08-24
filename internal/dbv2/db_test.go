@@ -2038,6 +2038,7 @@ func TestCreate_WithOnConflict_DoUpdate(t *testing.T) {
 			require.Equal(t, int64(1), countUserRows(t, g), "the conflict must update, not insert")
 
 			after := requireUserRow(t, g, u.PublicId)
+			require.Equal(t, after, dup)
 			require.Equal(t, "updated@example.com", after.Email, "the named column is written")
 			require.Equal(t, before.Active, after.Active, "an unnamed column must not change")
 			require.Equal(t, before.Name, after.Name)

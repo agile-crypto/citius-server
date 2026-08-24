@@ -191,7 +191,9 @@ The corresponding leaf-package surface, which carries all the logic and none of 
 
 | `internal/oplog` element                                                       | Role                                                              |
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `Entry`, `Operation`, `Operations`                                             | Value types and their proto encoding                              |
+| `Entry`, `Operation`, `Operations`                                             | Value types and their proto encoding (§7.4.1)                     |
+| `NewOperation(value, typeName, opType, fieldMasks, nullPaths, opts)`           | Build one recorded mutation (§7.4.2)                              |
+| `NewWhereClause(clause, args...)`, `MarshalArg` / `UnmarshalArg`               | Record a predicate and its bound arguments (§7.4.2)               |
 | `NewEntry(domain, version, prevHash, ops, metadata, createTime)`               | Build an unwrapped, unhashed entry                                |
 | `(*Entry).Wrap(w wrapping.Wrapper, keyID string) error` / `Unwrap(w) error`    | AEAD wrap/unwrap with position bound as AAD (§7.6)                |
 | `Genesis(domain) Hash`, `(*Entry).ComputeHash() Hash`, `MetadataHash(md) Hash` | The chain functions of §7.5                                       |
@@ -480,7 +482,7 @@ AEAD rather than from a per-entry MAC (§7.6).
 | R4 | Confidentiality of operation payloads at rest | AEAD envelope wrapping (§7.6) |
 | R5 | Atomicity with the data change | Entry insert and ticket redemption use the caller's `Writer` |
 | R6 | Independent shards | Per-domain tables, sequence, and chain (§7.2) |
-| R7 | Replayable | Operations carry op type, type name, encoded value, and field masks |
+| R7 | Replayable | Operations carry op type, resolved type name, encoded value, field masks, null paths, and the write options that changed what the statement did (§7.4.2) |
 | R8 | Verifiable by a component with no write authority | Verification needs only `Reader` + the unwrapping key |
 
 ### 7.2 Domain sharding
@@ -599,18 +601,143 @@ no method that updates or deletes an entry. Retention (dropping a whole shard pr
 operational action performed outside the layer and, once the chain is anchored externally,
 recorded as such.
 
-The payload plaintext is a proto-encoded operation queue:
+The payload plaintext is a proto-encoded operation queue (`Operations`). Operations are ordered
+within the queue in the order the layer executed them, and the queue is sealed when the entry is
+built. Their structure is specified in §7.4.1.
 
-| `Operation` field | Role |
+### 7.4.1 Functional architecture of the audit types
+
+The audit subsystem has five value types. Each exists as a proto message under
+`proto/server/store` (the persisted schema) and as a Go type in `internal/oplog` that wraps it and
+carries the behaviour. The split is the one §2 draws: **proto owns the encoding, Go owns the
+logic.** A type gets a proto definition if and only if it crosses the persistence boundary — the
+payload is bytes read back later, possibly by a different binary, so its shape must be a declared,
+field-numbered, forward-compatible schema rather than "whatever the Go struct looked like at the
+commit that wrote the row". In-memory types (`dbv2.Option`, `dbv2.OnConflict`, `dbv2.LockMode`,
+the hook signatures) stay Go-only; the proto `OnConflict` is not a replacement for `dbv2.OnConflict`
+but the recorded shadow of it, and the layer converts one to the other when it fills an operation.
+
+| Type | Represents | Persisted as |
+|---|---|---|
+| `Entry` | One atomic mutation of the storage — a whole transaction — sequenced within a domain and chained to its predecessor | A row in `oplog_entries_<d>` |
+| `Metadata` | Queryable key/value context on an entry (actor, request id, scope). Not part of the payload; hashed into the entry (§7.5) | A row in `oplog_metadata_<d>` |
+| `Operations` | The ordered, sealed queue of the mutations one entry describes | The entry's payload plaintext, before AEAD wrapping |
+| `Operation` | One successful mutation performed through the `Writer` | An element of the queue |
+| `OperationOptions` | The write options of that mutation that materially change what it did | A field of `Operation` |
+
+`Entry` and `Metadata` are storage-shaped and specified above. `Operation` is the type that carries
+the replay contract (R7), and is specified next.
+
+### 7.4.2 `Operation` — recording a `Writer` mutation
+
+**Coverage contract.** `Operation` must be able to describe **any** write the `dbv2` `Writer`
+performs: `Create`, `Update`, `Delete`, and `DeleteWhere`. Reading the operations of an entry, and
+nothing else, must be enough to reproduce the mutation the transaction performed.
+
+Two `Writer` methods are outside this contract, deliberately:
+
+- **`Exec`** — a raw DML statement. The layer cannot know what rows it touched or what shape they
+  had, so recording an audit entry for it is the *caller's* responsibility, not the layer's.
+- **`Escape`** — the raw-GORM hatch. It bypasses the write choke point entirely; auditing what
+  happens inside it is part of the cost the caller accepts when reaching for it (§3.10).
+
+**Only successful mutations are recorded.** A statement that affected no row produces no
+`Operation` at all: a compare-and-swap that lost, a guard predicate that did not match, an
+`ON CONFLICT DO NOTHING` that absorbed a duplicate. This is not an incidental property — it is what
+lets the recorded form omit every option whose only power is to *prevent* the write (see the
+options table below).
+
+| Field | Role |
 |---|---|
 | `op_type` | `CREATE` / `UPDATE` / `DELETE` |
-| `type_name` | The mutated resource, set by the layer to the resolved table name |
-| `value` | Proto-encoded resource value |
+| `type_name` | The mutated resource, set by the layer to the **resolved** table name, i.e. after any `WithTableName` override |
+| `value` | Proto-encoded resource value (see below) |
 | `field_mask_paths` | Columns written (from `WithFieldMasks`) — replay of an `UPDATE` is wrong without it |
 | `set_to_null_paths` | Columns explicitly nulled (from `WithNullPaths`) |
+| `options` | The recorded write options (`OperationOptions`); absent when none were in effect |
 
-Operations are ordered within the queue in the order the layer executed them, and the queue is
-sealed when the entry is built.
+`value` is the resource the mutation produced or removed:
+
+| `op_type` | `value` |
+|---|---|
+| `CREATE` | The inserted row |
+| `UPDATE` | The row **after** the update |
+| `DELETE` (`Writer.Delete`) | The deleted row, keyed by its primary key |
+| `DELETE` (`Writer.DeleteWhere`) | Empty — a predicate delete has no single value, and is described by `options.where` instead |
+
+That `UPDATE` records the *post-update* row is what makes the version guard disappear from the
+record: the new version is in the value.
+
+#### Which options are recorded, and why
+
+| Option | Recorded | Reasoning |
+|---|:--:|---|
+| `WithFieldMasks` / `WithNullPaths` | yes, own fields | Replay of a partial update is wrong without them; a full-row replay would clobber columns the original left alone |
+| `WithTableName` | yes, folded into `type_name` | The override *is* the target; recording the model's default name would replay against the wrong table |
+| `WithOnConflict` | only when the action is `DO UPDATE` | `DO UPDATE` turns an insert into an update of the named columns — a different mutation, so the target columns and conflict columns must be recorded. `DO NOTHING` either inserts (replayable as a plain insert) or affects no row (no `Operation`), so it is invisible either way |
+| `WithWhereClause` on `DeleteWhere` | **yes, required** | The operation carries no value; the predicate is the *only* description of what was removed |
+| `WithVersion` / `WithVersionColumn` | no | **Contract: the version is always read from the payload.** The guard can only make the statement fail, and a failed statement yields no `Operation`; when it succeeds, the post-update version is already in `value` |
+| `WithWhereClause` on `Update` / `Delete` | no | Those address at most one row, identified by the primary key in `value`. A predicate that matched changes nothing about the outcome; one that did not match produces no `Operation` |
+| `WithReturnRowsAffected`, `WithQueryTimeout`, `WithSkipDefaultTransaction`, `WithLockForUpdate` | no | Observability, deadlines, and locking discipline. None of them changes the resulting rows |
+| `WithBeforeWrite` / `WithAfterWrite` / `WithVetForWrite` / `WithSkipVetForWrite` | no | Admission control around the write. Whatever a hook itself wrote to the database is its own `Operation` |
+| `WithDomain`, `WithOplogMetadata`, `WithOplogKeyID` | no | Properties of the *entry*, not of a mutation within it |
+
+The organizing rule: **an option is recorded when it changes what the successful statement did, and
+omitted when it could only have stopped it from happening.**
+
+#### Representing a `WhereClause`
+
+A recorded predicate is the clause text — a plain string, verbatim as the caller supplied it,
+including its `?` placeholders — plus its bound arguments in placeholder order. The arguments are
+the hard part: `WithWhereClause` takes `args ...any`, and `any` has no proto counterpart.
+
+Each argument is recorded as a `QueryArg`, a `oneof` whose value space is that of
+`database/sql`'s **`driver.Value`** — the normalized form every argument is reduced to before it
+reaches the driver, and therefore the form GORM itself ends up passing down — plus a list case:
+
+| Go value | `QueryArg` case |
+|---|---|
+| `nil` | `null_value` |
+| `bool` | `bool_value` |
+| `int`, `int8` … `int64` | `int_value` |
+| `uint`, `uint8` … `uint64` | `uint_value` |
+| `float32`, `float64` | `double_value` |
+| `string` | `string_value` |
+| `[]byte` | `bytes_value` |
+| `time.Time` | `time_value` (`google.protobuf.Timestamp`) |
+| any other slice or array | `list_value` — `QueryArgList`, the same representation element-wise |
+
+Three choices deserve their reasons.
+
+**Why the `driver.Value` space.** It is the exact set of things that can actually reach the
+database. Anchoring the recorded space to it means the schema is closed and total: there is no
+argument the layer can legitimately bind that the record cannot express, and no recorded case that
+could not have been bound. A wider space would admit values that never replay; a narrower one would
+force a lossy widening.
+
+**Why `int_value` and `uint_value` are separate cases.** A `uint64` above `math.MaxInt64` does not
+survive a trip through `int64`. Keeping the unsigned case distinct is what makes the round trip
+total rather than nearly total.
+
+**Why a `oneof` and not `structpb.Value` or `google.protobuf.Any`.** `structpb.Value` covers only
+null, bool, double, string, list and struct: it cannot hold an `int64` above 2⁵³ without silent
+precision loss, cannot distinguish `[]byte` from a base64 string, and has no `time.Time`. For an
+audit record those are not cosmetic gaps — they are cases where the replayed predicate selects
+different rows than the original. `Any` would preserve the types, but it makes the recorded space
+open-ended (any message at all is well-formed), pushes validation to read time, and costs a type
+URL per argument. A closed `oneof` states the contract in the schema itself.
+
+**Why a slice becomes a list rather than being flattened.** This follows GORM's own argument
+interpretation: GORM binds one `?` per argument, except that a slice argument is expanded into a
+parenthesized `IN (?, ?, …)` group. Preserving the nesting keeps the recorded argument list aligned
+with the placeholders in the recorded clause, so clause and arguments replay together unchanged.
+Flattening would desynchronize them.
+
+The layer is responsible for reducing every argument it accepts to one of these representations. An
+argument outside the set — a custom `driver.Valuer`, an arbitrary struct, a map — is **rejected when
+the operation is recorded**, with `ErrInvalidArgument`. Recording an argument the layer cannot
+faithfully represent would produce an operation that looks complete and is unreplayable, which is
+strictly worse than refusing it.
 
 ### 7.5 Chain hashing
 

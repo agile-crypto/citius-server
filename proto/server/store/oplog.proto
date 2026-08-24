@@ -6,6 +6,7 @@ option go_package = "github.ibm.com/citius/citius-server/gen/go/store;store";
 
 import "server/timestamp/timestamp.proto";
 import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
 
 // Ticket represent a serial sequence counter for oplog entries. Tickets are used to order oplog entries
 // and ensure that they are applied in the correct sequence. Each ticket is associated with a specific
@@ -97,18 +98,113 @@ enum OpType {
     OP_TYPE_DELETE             = 3;
 }
 
-// Description a single DB mutation operation
-// Not persisted in DB
+// Describes a single successful DB mutation performed through the dbv2 Writer.
+// Only successful mutations are recorded: a statement that affected no row (stale
+// version, unmatched guard predicate, ON CONFLICT DO NOTHING no-op) produces no
+// Operation at all.
+//
+// An Operation must carry everything needed to replay the mutation against an
+// equivalent database, and nothing more. Not persisted in DB as a row: operations
+// are proto-encoded into the (AEAD-wrapped) payload of an OplogEntry.
 message Operation {
     // Operation type (create, update, delete)
     OpType op_type = 1;
-    // Name of the resource affected by the operation 
+    // Resolved table name of the resource affected by the operation, after any
+    // WithTableName override.
     string type_name = 2;
-    // Value of the resource to supply to the operation (protobuf-encoded bytes)
+    // Value of the resource to supply to the operation (protobuf-encoded bytes).
+    // CREATE: the inserted row. UPDATE: the row *after* the update, so a version
+    // column guarded by WithVersion is captured at its post-update value.
+    // DELETE: the deleted row, keyed by its primary key. Empty for a predicate
+    // delete (DeleteWhere), which has no single value; see options.where.
     bytes value = 3;
+    // Columns written, from WithFieldMasks. Replay of an UPDATE is wrong without it.
+    repeated string field_mask_paths = 4;
+    // Columns explicitly set to NULL, from WithNullPaths.
+    repeated string set_to_null_paths = 5;
+    // Write options that changed what the statement did and cannot be recovered
+    // from the fields above. Absent when no such option was in effect.
+    OperationOptions options = 6;
 }
 
-// List of operations to be included in an OplogEntry. 
+// Write options that materially affect replay of an Operation.
+//
+// Options that are guards only (WithVersion, and the WithWhereClause of a
+// primary-key Update/Delete) are deliberately not recorded: they can only
+// prevent the statement from succeeding, and a prevented statement produces no
+// Operation. What they leave behind — the post-update version — is captured in
+// Operation.value.
+message OperationOptions {
+    // Predicate of a DeleteWhere, from WithWhereClause. Required for a DELETE
+    // whose Operation carries no value: it is the only description of what was
+    // removed.
+    WhereClause where = 1;
+    // ON CONFLICT clause of a CREATE, from WithOnConflict. Recorded only when the
+    // action is DO UPDATE, which turns the insert into an update of existing
+    // columns; DO NOTHING either inserts (replayable as a plain insert) or
+    // affects no row (no Operation).
+    OnConflict on_conflict = 2;
+}
+
+// A parameterized SQL predicate, as passed to WithWhereClause.
+message WhereClause {
+    // The predicate text, with `?` placeholders, exactly as given to the layer.
+    string clause = 1;
+    // The bound arguments, in placeholder order.
+    repeated QueryArg args = 2;
+}
+
+// A single bound argument of a WhereClause.
+//
+// The value space is that of database/sql's driver.Value — the normalized form
+// every argument is reduced to before it reaches the driver, and therefore the
+// form GORM itself ends up passing down — plus a list case for the slice
+// argument GORM expands into an `IN (?, ?, …)` group. An argument that cannot be
+// reduced to one of these is rejected at record time rather than recorded
+// approximately.
+message QueryArg {
+    oneof value {
+        // A SQL NULL / untyped nil argument. Always true when set; the oneof
+        // case, not the field value, is what carries the meaning.
+        bool null_value = 1;
+        bool bool_value = 2;
+        // Every signed integer kind, widened.
+        int64 int_value = 3;
+        // Every unsigned integer kind, widened. Kept distinct from int_value so
+        // a uint64 above math.MaxInt64 survives the round trip.
+        uint64 uint_value = 4;
+        double double_value = 5;
+        string string_value = 6;
+        bytes bytes_value = 7;
+        google.protobuf.Timestamp time_value = 8;
+        // A slice argument, expanded by GORM into a parenthesized group.
+        QueryArgList list_value = 9;
+    }
+}
+
+// The elements of a slice argument.
+message QueryArgList {
+    repeated QueryArg args = 1;
+}
+
+// What an ON CONFLICT clause does, mirroring dbv2.ConflictAction.
+enum ConflictAction {
+    CONFLICT_ACTION_UNSPECIFIED = 0;
+    CONFLICT_ACTION_DO_NOTHING  = 1;
+    CONFLICT_ACTION_DO_UPDATE   = 2;
+}
+
+// An ON CONFLICT clause, mirroring dbv2.OnConflict.
+message OnConflict {
+    // Conflict target: the columns of the violated unique index or constraint.
+    repeated string columns = 1;
+    // DO NOTHING or DO UPDATE.
+    ConflictAction action = 2;
+    // Columns overwritten when action is DO UPDATE.
+    repeated string update_columns = 3;
+}
+
+// List of operations to be included in an OplogEntry.
 message Operations {
     repeated Operation ops = 1;
 }

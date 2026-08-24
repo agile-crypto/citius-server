@@ -725,8 +725,13 @@ func WithDomain(domain string) Option {
 }
 
 // WithOperation fills a caller-owned operation descriptor — operation type,
-// resolved table name, encoded value, field masks — instead of writing an audit
+// resolved table name, encoded value, field masks, null paths, and the write
+// options that changed what the statement did — instead of writing an audit
 // entry.
+//
+// It is filled only when the statement actually mutated a row: a lost
+// compare-and-swap, an unmatched guard predicate, or an ON CONFLICT DO NOTHING
+// no-op leaves the descriptor untouched.
 //
 // This is how several mutations become one audit entry per transaction, which is
 // the recommended default: an entry per mutation destroys the transaction
