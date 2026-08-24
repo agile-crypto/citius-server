@@ -68,18 +68,33 @@ type Operation struct {
 // opts carries the recorded write options and may be nil when none were in
 // effect.
 //
-// Returns CodeInternal if value cannot be marshalled.
+// value is typed `any` to match the write path it records — [dbv2.Writer] takes
+// `any`, so the model reaching this point has not been narrowed. It must be a
+// [proto.Message]: that is the only form with a defined encoding, and the audit
+// payload is bytes read back long after the writing binary is gone. A value that
+// is not one — an ordinary Go struct, a map — is refused here rather than
+// recorded as an empty payload, which would yield an operation that looks
+// complete and replays as a no-op. A nil value is the predicate-delete case and
+// is recorded with an empty payload.
+//
+// Returns CodeInvalidArgument if value has no proto representation, and
+// CodeInternal if it has one but cannot be marshalled.
 //
 // Available options:
 //   - None.
 func NewOperation(
-	ctx context.Context, value proto.Message, typeName string, opType OpType, fieldMasks, nullPaths []string, opts *store.OperationOptions,
+	ctx context.Context, value any, typeName string, opType OpType, fieldMasks, nullPaths []string, opts *store.OperationOptions,
 ) (*Operation, error) {
 	const op = "oplog.NewOperation"
 	var encoded []byte
 	if value != nil {
+		msg, ok := value.(proto.Message)
+		if !ok {
+			return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
+				"value of type %T has no proto representation", value)
+		}
 		var err error
-		if encoded, err = proto.Marshal(value); err != nil {
+		if encoded, err = proto.Marshal(msg); err != nil {
 			return nil, errors.Wrap(ctx, op, err)
 		}
 	}

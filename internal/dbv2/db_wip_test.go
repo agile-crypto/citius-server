@@ -423,6 +423,6 @@ func Test_UpdateWhere(t *testing.T) {
 		},
 	}
 	err := db.Update(ctx, user, WithWhereClause("role_id = ?", adminRole.PublicId), WithReturnRowsAffected(&rowsAffected))
-	require.NoError(t, err)
-	t.Logf("Rows updated: %v", rowsAffected)
+	require.Error(t, err)
+	require.Equal(t, int64(0), rowsAffected)
 }

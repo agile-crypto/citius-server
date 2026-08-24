@@ -668,6 +668,8 @@ options table below).
 That `UPDATE` records the *post-update* row is what makes the version guard disappear from the
 record: the new version is in the value.
 
+The recorded value must have a **proto representation**. `Writer` takes `value any`, so the model reaching the audit path has not been narrowed, and `NewOperation` accepts `any` for the same reason; the requirement is therefore checked at record time and a value that is not a `proto.Message` is `ErrInvalidArgument`. Future version may relax this condition (e.g. by defining a custom encoding for `value`). **NOTE**: a nil value is not an error: it is expected when the statement does not have an associated value (e.g. statements with predicates such as delete where, where the `typeName` describes the table and the `where` predicate the condition for deletion).
+
 #### Which options are recorded, and why
 
 | Option | Recorded | Reasoning |
