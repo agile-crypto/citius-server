@@ -110,6 +110,55 @@ func NewOperation(
 	}, nil
 }
 
+// MarshalOperations encodes the operations of one transaction into the payload
+// plaintext of an [Entry].
+//
+// The operations are an ordered FIFO sequence, and protobuf preserves the order
+// of a repeated field, so position carries the execution order on its own — no
+// sequence number is recorded per operation.
+//
+// Returns CodeInvalidArgument if ops contains a nil element, and CodeInternal if
+// encoding fails. A nil or empty slice is valid and encodes to an empty payload.
+func MarshalOperations(ctx context.Context, ops []*Operation) ([]byte, error) {
+	const op = "oplog.MarshalOperations"
+
+	queue := &store.Operations{Ops: make([]*store.Operation, 0, len(ops))}
+	for i, o := range ops {
+		if o == nil || o.Operation == nil {
+			return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
+				"operation %d is nil", i)
+		}
+		queue.Ops = append(queue.Ops, o.Operation)
+	}
+
+	encoded, err := proto.Marshal(queue)
+	if err != nil {
+		return nil, errors.Wrap(ctx, op, err)
+	}
+	return encoded, nil
+}
+
+// UnmarshalOperations decodes a payload plaintext back into the operations it
+// records, in the order they were executed.
+//
+// Returns CodeDataLoss if the payload does not decode: a stored payload that
+// will not parse is a data-integrity event, not a caller mistake. An empty
+// payload is valid and yields an empty slice.
+func UnmarshalOperations(ctx context.Context, payload []byte) ([]*Operation, error) {
+	const op = "oplog.UnmarshalOperations"
+
+	var queue store.Operations
+	if err := proto.Unmarshal(payload, &queue); err != nil {
+		return nil, errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeDataLoss))
+	}
+
+	ops := make([]*Operation, 0, len(queue.GetOps()))
+	for _, o := range queue.GetOps() {
+		ops = append(ops, &Operation{Operation: o})
+	}
+	return ops, nil
+}
+
 // NewWhereClause records a parameterized predicate — the clause text and its
 // bound arguments — for a predicate delete.
 //

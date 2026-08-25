@@ -700,6 +700,26 @@ cases assert the returned Go value's *type and value*, not just success.
 | 17.3.7 | `TestNewOperation_EmptyFieldMasksAndNullPaths` | Empty and nil mask slices are recorded as-is and do not become non-nil empty slices that a later hash would treat as distinct. | P3 [IMPLEMENTED] |
 | 17.3.8 | `TestNewOperation_TypedNilMessage` | A typed nil (`(*store.Metadata)(nil)` passed as `any`) is a non-nil interface and so reaches the marshal path; it records an empty payload without error. Pins the behaviour of the case that `value == nil` does *not* catch. | P3 [IMPLEMENTED] |
 
+### 17.4 `MarshalOperations` / `UnmarshalOperations`
+
+The payload plaintext boundary of §7.4.3. The operations of a transaction are an
+ordered FIFO sequence, so the property under test is that **order and content
+both survive** the encode/decode round trip — a boundary that preserved content
+but reordered would produce an audit record that replays the transaction wrong
+while looking intact.
+
+| # | Test | What it asserts | Phase |
+|---|---|---|:--:|
+| 17.4.1 | `TestMarshalOperations_RoundTrip` | A sequence of three operations — one `CREATE`, one `UPDATE`, one `DELETE`, with distinct type names, field masks and null paths — encodes and decodes back to an equal sequence, compared field by field with `proto.Equal`. | P3 [IMPLEMENTED] |
+| 17.4.2 | `TestMarshalOperations_PreservesOrder` | The decoded sequence is in the same order as the input, asserted on a sequence long enough that a reversal or a sort could not coincide with it. Order carries the execution order, so this is the boundary's load-bearing property. | P3 [IMPLEMENTED] |
+| 17.4.3 | `TestMarshalOperations_PreservesOptions` | An operation carrying `Options.Where` (clause plus bound arguments) and one carrying `Options.OnConflict` both survive the round trip, arguments included — the nested messages are the part a shallow copy would lose. | P3 [IMPLEMENTED] |
+| 17.4.4 | `TestMarshalOperations_SingleOperation` | The one-operation case, which is what `WithOplog` produces. | P3 [IMPLEMENTED] |
+| 17.4.5 | `TestMarshalOperations_EmptyAndNil` | A nil slice and an empty slice both encode without error, and decode back to an empty, non-nil slice. An entry with no operations is representable, not an error. | P3 [IMPLEMENTED] |
+| 17.4.6 | `TestMarshalOperations_NilElement_InvalidArgument` | A nil `*Operation` in the slice, and an `&Operation{}` whose embedded message is nil, each yield `errors.IsInvalidArgument` and a nil payload — not a panic, and not a silently skipped element. | P3 [IMPLEMENTED] |
+| 17.4.7 | `TestUnmarshalOperations_Garbage_DataLoss` | Bytes that are not a valid `Operations` message yield `errors.IsDataLoss`. A stored payload that will not parse is an integrity event, not a caller mistake. | P3 [IMPLEMENTED] |
+| 17.4.8 | `TestUnmarshalOperations_EmptyPayload` | Both a nil and a zero-length payload decode to an empty, non-nil slice without error — the inverse of 17.4.5, and the shape a legitimately empty entry produces. | P3 [IMPLEMENTED] |
+| 17.4.9 | `TestMarshalOperations_DecodedValueRoundTrips` | The `Value` bytes of a decoded operation still unmarshal to the original model message. Guards the nesting: the operation's own payload is opaque bytes to this boundary and must pass through untouched. | P3 [IMPLEMENTED] |
+
 ---
 
 ## 18. Coverage matrix
@@ -727,6 +747,7 @@ Every declared element of phase 0 maps to at least one test.
 | `oplog.Operation`, `NewOperation` | 17.3 |
 | `oplog.NewWhereClause` | 17.2 |
 | `oplog.MarshalArg`, `UnmarshalArg` | 17.1 |
+| `oplog.MarshalOperations`, `UnmarshalOperations` | 17.4 |
 
 ### Phase 0 acceptance suite
 

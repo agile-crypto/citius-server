@@ -78,7 +78,7 @@ internal/
 │   ├── operation.go     Operation / Operations queue marshalling
 │   ├── entry.go         Entry value type, TableName(), accessors
 │   ├── hash.go          Genesis(), EntryHash(), MetadataHash() — pure functions
-│   ├── wrap.go          AEAD wrap / unwrap with AAD binding
+│   ├── encrypt.go       AEAD encrypt / decrypt of the operation payload
 │   └── verify.go        VerifyChain(entries, head) — pure function
 ```
 
@@ -191,11 +191,12 @@ The corresponding leaf-package surface, which carries all the logic and none of 
 
 | `internal/oplog` element                                                       | Role                                                              |
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `Entry`, `Operation`, `Operations`                                             | Value types and their proto encoding (§7.4.1)                     |
+| `Entry`, `Operation`                                                           | Value types and their proto encoding (§7.4.1)                     |
+| `MarshalOperations(ops)` / `UnmarshalOperations(payload)`                      | The payload plaintext boundary (§7.4.3)                           |
 | `NewOperation(value, typeName, opType, fieldMasks, nullPaths, opts)`           | Build one recorded mutation (§7.4.2)                              |
 | `NewWhereClause(clause, args...)`, `MarshalArg` / `UnmarshalArg`               | Record a predicate and its bound arguments (§7.4.2)               |
 | `NewEntry(domain, version, prevHash, ops, metadata, createTime)`               | Build an unwrapped, unhashed entry                                |
-| `(*Entry).Wrap(w wrapping.Wrapper, keyID string) error` / `Unwrap(w) error`    | AEAD wrap/unwrap with position bound as AAD (§7.6)                |
+| `(*Entry).Encrypt(w wrapping.AEADWrapper, keyID string) error` / `Decrypt(w) error` | AEAD encrypt/decrypt with position bound as AAD (§7.6)             |
 | `Genesis(domain) Hash`, `(*Entry).ComputeHash() Hash`, `MetadataHash(md) Hash` | The chain functions of §7.5                                       |
 | `VerifyChain(entries []*Entry, head Hash) (*ChainResult, error)`               | Pure verification: contiguity, successor links, tail against head |
 
@@ -691,6 +692,20 @@ The recorded value must have a **proto representation**. `Writer` takes `value a
 The organizing rule: **an option is recorded when it changes what the successful statement did, and
 omitted when it could only have stopped it from happening.**
 
+### 7.4.3 The payload plaintext boundary
+
+The operations of a transaction are an ordered **FIFO sequence**, and protobuf preserves the order
+of a repeated field, so position carries the execution order on its own: no sequence number is
+recorded per operation, and no queue container type exists. `Operations` is the `repeated
+Operation` message and nothing more.
+
+What does need to exist is a single boundary where that sequence becomes the payload plaintext:
+
+| Function | Role |
+|---|---|
+| `MarshalOperations(ctx, ops []*Operation) ([]byte, error)` | Encode the sequence into the payload plaintext. `ErrInvalidArgument` on a nil element; a nil or empty slice is valid and encodes to an empty payload |
+| `UnmarshalOperations(ctx, payload []byte) ([]*Operation, error)` | Decode a payload back into the operations it records, in execution order. `ErrDataLoss` if it does not parse |
+
 #### Representing a `WhereClause`
 
 A recorded predicate is the clause text — a plain string, verbatim as the caller supplied it,
@@ -801,13 +816,13 @@ key-management path, and a MAC proves nothing to a third party who holds the sam
 comes from the chain; confidentiality comes from AEAD; the composition is encrypt-then-hash.
 
 ```
-payload = Wrap( plaintext = proto(Operations),
-                aad      = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash
-                                ‖ be64(create_time_unix_nano) )
+payload = Encrypt( plaintext = proto(Operations),
+                   aad       = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash
+                                   ‖ be64(create_time_unix_nano) )
 ```
 
 Binding position into the AAD means a ciphertext lifted from one entry and pasted into another
-fails authenticated decryption, independently of the chain. Unwrapping failure is `ErrDataLoss`,
+fails authenticated decryption, independently of the chain. Decryption failure is `ErrDataLoss`,
 never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event.
 
 The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog
@@ -1064,7 +1079,7 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 | **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
 | **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer`, hook transaction contract with `WithHooksRetries` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
-| **3a — Audit structure** | Leaf `internal/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Wrap`/`Unwrap` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
+| **3a — Audit structure** | Leaf `internal/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Encrypt`/`Decrypt` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
 | **3b — Audit persistence** | In `internal/dbv2`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
 | **4 — Schema and bootstrap** | `Migrator` with advisory-lock single-runner, dirty-state reporting, `WithPreMigrationHook`, per-domain oplog table creation and idempotent ticket seeding | Ticket seeding depends on `WithOnConflict` and the advisory lock; runtime ticketing depends on seeding |
 | **5 — Operational** | `SwapSafeDB`/`Swap`, `CircuitBreaker` wiring, `WithQueryTimeout`, advisory-lock API, replica routing with `WithPrimary`/`WithLSNWait` | Multi-replica and multi-node safety, on top of a correct core |

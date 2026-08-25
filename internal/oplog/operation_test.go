@@ -581,3 +581,231 @@ func TestNewOperation_TypedNilMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.GetValue())
 }
+
+// ---------------------------------------------------------------------------
+// 17.4 — MarshalOperations / UnmarshalOperations
+// ---------------------------------------------------------------------------
+
+// mustOperation builds an Operation or fails the test.
+func mustOperation(t *testing.T, value any, typeName string, opType OpType, masks, nulls []string, opts *store.OperationOptions) *Operation {
+	t.Helper()
+
+	o, err := NewOperation(context.Background(), value, typeName, opType, masks, nulls, opts)
+	require.NoError(t, err)
+	return o
+}
+
+// requireOperationsEqual asserts that two sequences hold equal operations in the
+// same order.
+func requireOperationsEqual(t *testing.T, want, got []*Operation) {
+	t.Helper()
+
+	require.Len(t, got, len(want))
+	for i := range want {
+		require.True(t, proto.Equal(want[i].Operation, got[i].Operation),
+			"operation %d differs:\nwant %v\ngot  %v", i, want[i].Operation, got[i].Operation)
+	}
+}
+
+// 17.4.1 — a mixed sequence survives the round trip intact.
+func TestMarshalOperations_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+
+	want := []*Operation{
+		mustOperation(t, testMessage(), "users", OpCreate, nil, nil, nil),
+		mustOperation(t, testMessage(), "roles", OpUpdate, []string{"name"}, []string{"role_id"}, nil),
+		mustOperation(t, testMessage(), "sessions", OpDelete, nil, nil, nil),
+	}
+
+	payload, err := MarshalOperations(ctx, want)
+	require.NoError(t, err)
+	require.NotEmpty(t, payload)
+
+	got, err := UnmarshalOperations(ctx, payload)
+	require.NoError(t, err)
+	requireOperationsEqual(t, want, got)
+
+	// Field-by-field, so a wholesale proto.Equal false positive cannot hide a
+	// dropped field.
+	require.Equal(t, store.OpType_OP_TYPE_UPDATE, got[1].GetOpType())
+	require.Equal(t, "roles", got[1].GetTypeName())
+	require.Equal(t, []string{"name"}, got[1].GetFieldMaskPaths())
+	require.Equal(t, []string{"role_id"}, got[1].GetSetToNullPaths())
+}
+
+// 17.4.2 — order carries the execution order, so it is the boundary's
+// load-bearing property. The sequence is long enough that a reversal or a sort
+// could not coincide with the expected result.
+func TestMarshalOperations_PreservesOrder(t *testing.T) {
+	ctx := context.Background()
+
+	names := []string{"t3", "t1", "t9", "t2", "t7", "t0", "t5"}
+	want := make([]*Operation, 0, len(names))
+	for _, n := range names {
+		want = append(want, mustOperation(t, testMessage(), n, OpCreate, nil, nil, nil))
+	}
+
+	payload, err := MarshalOperations(ctx, want)
+	require.NoError(t, err)
+
+	got, err := UnmarshalOperations(ctx, payload)
+	require.NoError(t, err)
+	require.Len(t, got, len(names))
+
+	gotNames := make([]string, 0, len(got))
+	for _, o := range got {
+		gotNames = append(gotNames, o.GetTypeName())
+	}
+	require.Equal(t, names, gotNames)
+}
+
+// 17.4.3 — the nested option messages are what a shallow copy would lose.
+func TestMarshalOperations_PreservesOptions(t *testing.T) {
+	ctx := context.Background()
+
+	wc, err := NewWhereClause(ctx, "role_id = ? AND active = ?", "rol_1", false)
+	require.NoError(t, err)
+
+	want := []*Operation{
+		mustOperation(t, nil, "users", OpDelete, nil, nil,
+			&store.OperationOptions{Where: wc}),
+		mustOperation(t, testMessage(), "users", OpCreate, nil, nil,
+			&store.OperationOptions{OnConflict: &store.OnConflict{
+				Columns:       []string{"email"},
+				Action:        store.ConflictAction_CONFLICT_ACTION_DO_UPDATE,
+				UpdateColumns: []string{"name"},
+			}}),
+	}
+
+	payload, err := MarshalOperations(ctx, want)
+	require.NoError(t, err)
+
+	got, err := UnmarshalOperations(ctx, payload)
+	require.NoError(t, err)
+	requireOperationsEqual(t, want, got)
+
+	gotWhere := got[0].GetOptions().GetWhere()
+	require.Equal(t, "role_id = ? AND active = ?", gotWhere.GetClause())
+	require.Len(t, gotWhere.GetArgs(), 2)
+
+	first, err := UnmarshalArg(ctx, gotWhere.GetArgs()[0])
+	require.NoError(t, err)
+	require.Equal(t, "rol_1", first)
+
+	gotOC := got[1].GetOptions().GetOnConflict()
+	require.Equal(t, []string{"email"}, gotOC.GetColumns())
+	require.Equal(t, store.ConflictAction_CONFLICT_ACTION_DO_UPDATE, gotOC.GetAction())
+	require.Equal(t, []string{"name"}, gotOC.GetUpdateColumns())
+}
+
+// 17.4.4 — the one-operation case, which is what WithOplog produces.
+func TestMarshalOperations_SingleOperation(t *testing.T) {
+	ctx := context.Background()
+
+	want := []*Operation{mustOperation(t, testMessage(), "users", OpCreate, nil, nil, nil)}
+
+	payload, err := MarshalOperations(ctx, want)
+	require.NoError(t, err)
+
+	got, err := UnmarshalOperations(ctx, payload)
+	require.NoError(t, err)
+	requireOperationsEqual(t, want, got)
+}
+
+// 17.4.5 — an entry with no operations is representable, not an error.
+func TestMarshalOperations_EmptyAndNil(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		ops  []*Operation
+	}{
+		{"nil", nil},
+		{"empty", []*Operation{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := MarshalOperations(ctx, tc.ops)
+			require.NoError(t, err)
+			require.Empty(t, payload)
+
+			got, err := UnmarshalOperations(ctx, payload)
+			require.NoError(t, err)
+			require.NotNil(t, got, "an empty payload must not decode to nil")
+			require.Empty(t, got)
+		})
+	}
+}
+
+// 17.4.6 — a nil element is refused, not skipped and not a panic. Skipping it
+// would drop a mutation from the audit record while reporting success.
+func TestMarshalOperations_NilElement_InvalidArgument(t *testing.T) {
+	ctx := context.Background()
+	valid := mustOperation(t, testMessage(), "users", OpCreate, nil, nil, nil)
+
+	cases := []struct {
+		name string
+		ops  []*Operation
+	}{
+		{"nil pointer", []*Operation{valid, nil}},
+		{"nil embedded message", []*Operation{valid, {}}},
+		{"only a nil element", []*Operation{nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := MarshalOperations(ctx, tc.ops)
+			require.Nil(t, payload)
+			require.Equal(t, errors.CodeInvalidArgument, codeOf(t, err))
+		})
+	}
+}
+
+// 17.4.7 — a payload that will not parse is an integrity event.
+func TestUnmarshalOperations_Garbage_DataLoss(t *testing.T) {
+	ctx := context.Background()
+
+	got, err := UnmarshalOperations(ctx, []byte{0xff, 0xff, 0xff, 0xff, 0xff})
+	require.Nil(t, got)
+	require.Equal(t, errors.CodeDataLoss, codeOf(t, err))
+}
+
+// 17.4.8 — the inverse of 17.4.5: the shape a legitimately empty entry produces.
+func TestUnmarshalOperations_EmptyPayload(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{"nil", nil},
+		{"zero length", []byte{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := UnmarshalOperations(ctx, tc.payload)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Empty(t, got)
+		})
+	}
+}
+
+// 17.4.9 — the operation's own Value is opaque bytes to this boundary and must
+// pass through untouched.
+func TestMarshalOperations_DecodedValueRoundTrips(t *testing.T) {
+	ctx := context.Background()
+
+	value := testMessage()
+	payload, err := MarshalOperations(ctx, []*Operation{
+		mustOperation(t, value, "users", OpCreate, nil, nil, nil),
+	})
+	require.NoError(t, err)
+
+	got, err := UnmarshalOperations(ctx, payload)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	var decoded store.Metadata
+	require.NoError(t, proto.Unmarshal(got[0].GetValue(), &decoded))
+	require.True(t, proto.Equal(value, &decoded), "nested value did not survive")
+}
