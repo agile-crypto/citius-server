@@ -574,7 +574,6 @@ oplog_entries
   aead_ciphertext    bytea       not null      -- AEAD-wrapped, proto-encoded Operations
   aead_key_name      text        not null      -- wrapping key name that produced `aead_ciphertext`
   aead_key_version   int         not null      -- wrapping key version that produced `aead_ciphertext`
-  aead_algorithm     text        not null      -- envelope algorithm identifier
   aead_metadata      bytea                     -- provider output needed to decrypt (§7.10)
 ```
 
@@ -722,20 +721,14 @@ hash             = H( 0x01
                     ‖ be64(create_time_unix_nano)
                     ‖ be64(update_time_unix_nano)
                     ‖ lp(aead_key_name) ‖ be32(aead_key_version)
-                    ‖ lp(aead_algorithm) ‖ lp(aead_metadata)
+                    ‖ lp(aead_metadata)
                     ‖ lp(aead_ciphertext)
                     ‖ metadata_hash )
 
 metadata_hash    = H( 0x03 ‖ Σ over pairs sorted by (key, value) of lp(key) ‖ lp(value) )
 ```
 
-**All four AEAD fields are hash inputs.** `aead_key_name`, `aead_key_version`, `aead_algorithm` and
-`aead_metadata` describe how the ciphertext was produced, and everything needed to reconstruct the
-`CiphertextBlob` for decryption (§7.10). Leaving any of them outside the hash would let an edit to
-a key version or a provider nonce pass verification unnoticed by a party holding no key — which is
-precisely the R8 property the chain exists to give. Tampering with one of them would otherwise
-surface only as a decryption failure, indistinguishable from corruption and invisible to a verifier
-that never decrypts.
+**All AEAD fields are hash inputs.** `aead_key_name`, `aead_key_version`, and `aead_metadata` describe how the ciphertext was produced, and everything needed to reconstruct the `CiphertextBlob` for decryption (§7.10). Leaving any of them outside the hash would let an edit to a key version or a provider nonce pass verification unnoticed by a party holding no key — which is precisely the R8 property the chain exists to give. Tampering with one of them would otherwise surface only as a decryption failure, indistinguishable from corruption and invisible to a verifier that never decrypts.
 
 **`update_time` is a hash input; it is not in the AAD.** The entry is append-only today, but the
 design deliberately leaves room for chains built in *chunks* — every N entries a head is created
@@ -782,7 +775,7 @@ Binding `version` into the AAD means a ciphertext lifted from one entry and past
 
 Decryption failure surfaces to an oplog caller as `ErrDataLoss`, never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event. The wrapper itself reports the generic `CodeUnwrapping`; the translation happens at the audit layer's boundary (§7.10).
 
-The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a silent plaintext write. `WithOplogKeyName` names the key the wrapper should use and may be overridden per operation for rotation windows; `aead_key_name`, `aead_key_version`, `aead_algorithm` and `aead_metadata` are recorded per entry so entries written under a retired key remain readable. Key management, rotation schedules, and the KMS integration itself are outside the layer.
+The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a silent plaintext write. `WithOplogKeyName` names the key the wrapper should use and may be overridden per operation for rotation windows; `aead_key_name`, `aead_key_version` and `aead_metadata` are recorded per entry so entries written under a retired key remain readable. Key management, rotation schedules, and the KMS integration itself are outside the layer.
 
 ### 7.7 Write flow and the two styles
 
@@ -845,7 +838,7 @@ constant compiled into the layer that happens to be writing entries this year.
 Encrypt(ctx, keyName string, plaintext, aad []byte) (*CiphertextBlob, error)
 Decrypt(ctx, blob *CiphertextBlob, aad []byte) ([]byte, error)
 ```
-`CiphertextBlob` carries the ciphertext plus everything needed to open it again: `KeyName`, `KeyVersion`, `AlgorithmName`, and the provider-specific `ProviderOutput`. **The entry row is that blob, persisted** — `aead_ciphertext`, `aead_key_name`, `aead_key_version`, `aead_algorithm`, and `aead_metadata` (the encoded `ProviderOutput`) map one-to-one onto its fields, and the audit path does nothing more than take the blob apart on write and reassemble it on read. No field is stored twice, and no field of the blob is discarded.
+`CiphertextBlob` carries the ciphertext plus everything needed to open it again: `KeyName`, `KeyVersion`, `AlgorithmName`, and the provider-specific `ProviderOutput`. **The entry row is that blob, persisted** — `aead_ciphertext`, `aead_key_name`, `aead_key_version`, and `aead_metadata` (the encoded `ProviderOutput`) map one-to-one onto its fields, and the audit path does nothing more than take the blob apart on write and reassemble it on read. No field is stored twice, and no field of the blob is discarded.
 
 Rotation therefore needs no special handling: `Decrypt` reads the key name and version *from the
 blob*, so an entry written under a retired key version stays readable while new entries use the

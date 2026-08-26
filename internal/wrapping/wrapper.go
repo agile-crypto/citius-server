@@ -14,13 +14,7 @@ type CiphertextBlob struct {
 	KeyName string
 	// KeyVersion is the version of the key used to encrypt the payload.
 	KeyVersion uint32
-	// AlgorithmName is the name of the AEAD algorithm used to encrypt the payload.
-	AlgorithmName string
 	// ProviderOutput is the provider-specific output of the encryption operation.
-	//
-	// A pointer, not a value: a proto message embeds a protoimpl.MessageState
-	// holding a sync.Mutex, so a by-value field would make every copy of a
-	// CiphertextBlob a go vet copylocks violation.
 	ProviderOutput *messages.ProviderOutput
 }
 
