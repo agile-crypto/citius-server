@@ -17,7 +17,11 @@ type CiphertextBlob struct {
 	// AlgorithmName is the name of the AEAD algorithm used to encrypt the payload.
 	AlgorithmName string
 	// ProviderOutput is the provider-specific output of the encryption operation.
-	ProviderOutput messages.ProviderOutput
+	//
+	// A pointer, not a value: a proto message embeds a protoimpl.MessageState
+	// holding a sync.Mutex, so a by-value field would make every copy of a
+	// CiphertextBlob a go vet copylocks violation.
+	ProviderOutput *messages.ProviderOutput
 }
 
 // AEADWrapper is an interface for wrapping and unwrapping data using AEAD encryption.
@@ -49,6 +53,7 @@ type Hasher interface {
 	// Hash computes the hash of the given data.
 	Hash(ctx context.Context, data []byte) (*HashBlob, error)
 	// Verify checks if the given hash blob matches the hash of the provided data.
-	// Returns [errors.CodeDataLoss] if the hash does not match.
+	// Returns [errors.CodeDataLoss] if the hash does not match, or
+	// [errors.CodeTemplateNotFound] if the hash algorithm is not supported.
 	Verify(ctx context.Context, hashBlob *HashBlob, data []byte) error
 }

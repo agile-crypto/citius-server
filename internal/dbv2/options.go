@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"time"
 
-	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/core"
 	"github.com/agile-crypto/citius-server/internal/oplog"
+	"github.com/agile-crypto/citius-server/internal/wrapping"
 )
 
 // Option configures a [DB], a [SwapSafeDB], or a single operation.
@@ -161,8 +161,9 @@ type options struct {
 	withSlowQueryThreshold time.Duration
 	withDebug              bool
 	withQueryTimeout       time.Duration
-	withOplogWrapper       wrapping.Wrapper
-	withOplogKeyID         string
+	withOplogWrapper       wrapping.AEADWrapper
+	withOplogKeyName       string
+	withHasher             wrapping.Hasher
 	withLogger             *slog.Logger
 
 	// --- result shaping (§8.2) -----------------------------------------------
@@ -350,24 +351,36 @@ func WithQueryTimeout(d time.Duration) Option {
 	return func(o *options) { o.withQueryTimeout = d }
 }
 
-// WithOplogWrapper supplies the AEAD envelope wrapper that protects audit entry
-// payloads at rest.
+// WithOplogWrapper supplies the AEAD wrapper that protects audit entry payloads
+// at rest.
 //
 // It is required for any audit write: [WithOplog] without a configured wrapper
 // fails with CodeInvalidArgument rather than writing a plaintext payload. Set
 // once at startup from the crypto subsystem; requiring it per call would leak
 // deployment infrastructure into every repository.
-func WithOplogWrapper(w wrapping.Wrapper) Option {
+func WithOplogWrapper(w wrapping.AEADWrapper) Option {
 	return func(o *options) { o.withOplogWrapper = w }
 }
 
-// WithOplogKeyID names the wrapping key used for audit payloads.
+// WithHasher supplies the hasher that computes the audit chain's entry hashes.
+//
+// It is required for any audit write and for chain verification: the layer names
+// no hash algorithm of its own, so without a hasher there is nothing to chain
+// with. The hasher writes under a single algorithm and verifies under whichever
+// algorithm produced a given hash, which is what lets a chain written before a
+// hash migration still verify afterwards.
+func WithHasher(h wrapping.Hasher) Option {
+	return func(o *options) { o.withHasher = h }
+}
+
+// WithOplogKeyName names the wrapping key used for audit payloads.
 //
 // Set the deployment default in [Open]; override per operation during a
-// key-rotation window. The key id is recorded on every entry, so entries written
-// under a retired key remain readable.
-func WithOplogKeyID(keyID string) Option {
-	return func(o *options) { o.withOplogKeyID = keyID }
+// key-rotation window. The key name and the version the wrapper actually used
+// are recorded on every entry, so entries written under a retired key remain
+// readable.
+func WithOplogKeyName(keyName string) Option {
+	return func(o *options) { o.withOplogKeyName = keyName }
 }
 
 // WithLogger sets the slog logger used by the DB layer. GORM's logs are

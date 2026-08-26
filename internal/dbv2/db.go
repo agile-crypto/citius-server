@@ -100,7 +100,7 @@ var _ ReadWriter = (*DB)(nil)
 //   - [WithDebug]              — verbose per-statement logging.
 //   - [WithQueryTimeout]       — default per-statement deadline.
 //   - [WithOplogWrapper]       — AEAD wrapper for audit payloads (required for audit writes).
-//   - [WithOplogKeyID]         — default wrapping key id for audit payloads.
+//   - [WithOplogKeyName]       — default wrapping key name for audit payloads.
 //   - [WithLogger]             — slog logger to use for DB logs.
 func Open(ctx context.Context, dbName DBName, url string, opt ...Option) (*DB, error) {
 	const op = "dbv2.Open"
@@ -142,7 +142,7 @@ func Open(ctx context.Context, dbName DBName, url string, opt ...Option) (*DB, e
 //   - [WithDebug]              — verbose per-statement logging.
 //   - [WithQueryTimeout]       — default per-statement deadline.
 //   - [WithOplogWrapper]       — AEAD wrapper for audit payloads (required for audit writes).
-//   - [WithOplogKeyID]         — default wrapping key id for audit payloads.
+//   - [WithOplogKeyName]       — default wrapping key name for audit payloads.
 //   - [WithLogger]             — slog logger to use for DB logs.
 func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, error) {
 	const op = "dbv2.New"
@@ -1071,7 +1071,7 @@ func (db *DB) updatePayload(ctx context.Context, op errors.Op, sch *schema.Schem
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (db *DB) Create(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(DB).Create"
 
@@ -1174,7 +1174,7 @@ func hasPrimaryKeySet(sch *schema.Schema, rv reflect.Value) bool {
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(DB).Update"
 
@@ -1268,7 +1268,7 @@ func (db *DB) Update(ctx context.Context, value any, opt ...Option) error {
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(DB).Delete"
 
@@ -1324,7 +1324,7 @@ func (db *DB) Delete(ctx context.Context, value any, opt ...Option) error {
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (db *DB) DeleteWhere(ctx context.Context, model any, where string, args []any, opt ...Option) error {
 	const op errors.Op = "dbv2.(DB).DeleteWhere"
 

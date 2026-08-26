@@ -212,7 +212,7 @@ func (s *SwapSafeDB) Now(ctx context.Context) (time.Time, error) {
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (s *SwapSafeDB) Create(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(*SwapSafeDB).Create"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
@@ -239,7 +239,7 @@ func (s *SwapSafeDB) Create(ctx context.Context, value any, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (s *SwapSafeDB) Update(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(*SwapSafeDB).Update"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
@@ -264,7 +264,7 @@ func (s *SwapSafeDB) Update(ctx context.Context, value any, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (s *SwapSafeDB) Delete(ctx context.Context, value any, opt ...Option) error {
 	const op errors.Op = "dbv2.(*SwapSafeDB).Delete"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")
@@ -281,7 +281,7 @@ func (s *SwapSafeDB) Delete(ctx context.Context, value any, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 func (s *SwapSafeDB) DeleteWhere(ctx context.Context, model any, where string, args []any, opt ...Option) error {
 	const op errors.Op = "dbv2.(*SwapSafeDB).DeleteWhere"
 	return errors.New(ctx, op, errors.CodeNotImplemented, "phase 0: not implemented")

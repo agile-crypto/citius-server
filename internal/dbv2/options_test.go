@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
-	"github.com/hashicorp/go-kms-wrapping/v2/aead"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -21,6 +19,7 @@ import (
 	"github.com/agile-crypto/citius-server/internal/core"
 	"github.com/agile-crypto/citius-server/internal/errors"
 	"github.com/agile-crypto/citius-server/internal/oplog"
+	"github.com/agile-crypto/citius-server/internal/wrapping"
 )
 
 // ---------------------------------------------------------------------------
@@ -94,7 +93,7 @@ func TestGetOptsFrom_InheritsBase(t *testing.T) {
 		WithCircuitBreaker(breaker),
 		WithSlowQueryThreshold(50*time.Millisecond),
 		WithOplogWrapper(wrapper),
-		WithOplogKeyID("key-1"),
+		WithOplogKeyName("key-1"),
 	)
 
 	resolved := getOptsFrom(base, WithLimit(3))
@@ -105,22 +104,22 @@ func TestGetOptsFrom_InheritsBase(t *testing.T) {
 	require.Same(t, breaker, resolved.withCircuitBreaker)
 	require.Equal(t, 50*time.Millisecond, resolved.withSlowQueryThreshold)
 	require.Equal(t, wrapper, resolved.withOplogWrapper)
-	require.Equal(t, "key-1", resolved.withOplogKeyID)
+	require.Equal(t, "key-1", resolved.withOplogKeyName)
 	require.Equal(t, 3, resolved.withLimit)
 }
 
 // 3.7 — a per-call option overrides the base, and the base itself is unchanged.
 func TestGetOptsFrom_OverridesBase(t *testing.T) {
-	base := getOpts(WithOplogKeyID("base-key"), WithQueryTimeout(time.Second))
+	base := getOpts(WithOplogKeyName("base-key"), WithQueryTimeout(time.Second))
 
 	resolved := getOptsFrom(base,
-		WithOplogKeyID("call-key"),
+		WithOplogKeyName("call-key"),
 		WithQueryTimeout(2*time.Second))
 
-	require.Equal(t, "call-key", resolved.withOplogKeyID)
+	require.Equal(t, "call-key", resolved.withOplogKeyName)
 	require.Equal(t, 2*time.Second, resolved.withQueryTimeout)
 
-	require.Equal(t, "base-key", base.withOplogKeyID, "the base must be immutable")
+	require.Equal(t, "base-key", base.withOplogKeyName, "the base must be immutable")
 	require.Equal(t, time.Second, base.withQueryTimeout, "the base must be immutable")
 }
 
@@ -138,16 +137,30 @@ func TestGetOptsFrom_DoesNotAliasBaseSlices(t *testing.T) {
 // §4.1 — Construction options
 // ---------------------------------------------------------------------------
 
-// newTestWrapper builds an AEAD wrapper, which is all the oplog-wrapper option
-// tests need: they assert storage, not cryptography.
-func newTestWrapper(t *testing.T) wrapping.Wrapper {
+// stubWrapper is an inert [wrapping.AEADWrapper]. The oplog-wrapper option tests
+// assert storage, not cryptography, so the methods are never called.
+type stubWrapper struct{}
+
+func (stubWrapper) Encrypt(_ context.Context, _ string, _, _ []byte) (*wrapping.CiphertextBlob, error) {
+	return nil, nil
+}
+
+func (stubWrapper) Decrypt(_ context.Context, _ *wrapping.CiphertextBlob, _ []byte) ([]byte, error) {
+	return nil, nil
+}
+
+// stubHasher is an inert [wrapping.Hasher], for the same reason.
+type stubHasher struct{}
+
+func (stubHasher) Hash(_ context.Context, _ []byte) (*wrapping.HashBlob, error) { return nil, nil }
+
+func (stubHasher) Verify(_ context.Context, _ *wrapping.HashBlob, _ []byte) error { return nil }
+
+// newTestWrapper returns the inert wrapper used by the option tests.
+func newTestWrapper(t *testing.T) wrapping.AEADWrapper {
 	t.Helper()
 
-	w := aead.NewWrapper()
-	_, err := w.SetConfig(context.Background(), wrapping.WithKeyId("test-key"))
-	require.NoError(t, err)
-	require.NoError(t, w.SetAesGcmKeyBytes([]byte("0123456789abcdef0123456789abcdef")))
-	return w
+	return stubWrapper{}
 }
 
 // 4.1.1 — each construction option sets its own field and touches no other.
@@ -173,8 +186,8 @@ func TestConstructionOptions_SetFields(t *testing.T) {
 		{"WithQueryTimeout", WithQueryTimeout(5 * time.Second), func(o *options) {
 			o.withQueryTimeout = 5 * time.Second
 		}},
-		{"WithOplogKeyID", WithOplogKeyID("kid"), func(o *options) {
-			o.withOplogKeyID = "kid"
+		{"WithOplogKeyName", WithOplogKeyName("kid"), func(o *options) {
+			o.withOplogKeyName = "kid"
 		}},
 	}
 
@@ -191,13 +204,13 @@ func TestConstructionOptions_SetFields(t *testing.T) {
 	// The composition of all six leaves each field at its own value, which is the
 	// "touches no other" property stated positively.
 	all := getOpts(WithMaxOpenConns(42), WithMaxIdleConns(9), WithConnMaxLifetime(3*time.Minute),
-		WithSlowQueryThreshold(11*time.Millisecond), WithQueryTimeout(5*time.Second), WithOplogKeyID("kid"))
+		WithSlowQueryThreshold(11*time.Millisecond), WithQueryTimeout(5*time.Second), WithOplogKeyName("kid"))
 	require.Equal(t, 42, all.withMaxOpenConns)
 	require.Equal(t, 9, all.withMaxIdleConns)
 	require.Equal(t, 3*time.Minute, all.withConnMaxLifetime)
 	require.Equal(t, 11*time.Millisecond, all.withSlowQueryThreshold)
 	require.Equal(t, 5*time.Second, all.withQueryTimeout)
-	require.Equal(t, "kid", all.withOplogKeyID)
+	require.Equal(t, "kid", all.withOplogKeyName)
 }
 
 // 4.1.2 — dialectors are stored in order; no arguments yields an empty, non-nil

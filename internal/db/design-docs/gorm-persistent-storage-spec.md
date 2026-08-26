@@ -77,9 +77,9 @@ internal/
 ├── oplog/               audit structure and crypto — imported by db --> no db import
 │   ├── operation.go     Operation / Operations queue marshalling
 │   ├── entry.go         Entry value type, TableName(), accessors
-│   ├── hash.go          Genesis(), EntryHash(), MetadataHash() — pure functions
+│   ├── hash.go          Genesis(), EntryHash(), MetadataHash() over an injected Hasher
 │   ├── encrypt.go       AEAD encrypt / decrypt of the operation payload
-│   └── verify.go        VerifyChain(entries, head) — pure function
+│   └── verify.go        VerifyChain(entries, head) — chain checking
 ```
 
 **Note about oplog/db dependencies**: The audit subsystem is split across two packages along the line between *what an entry is* and *how an entry is stored*. If oplog storage is part of the `oplog` package, then there is an import cycle (`oplog` imports `dbv2` for storage of oplogs, `dbv2` imports `oplog` for transactions audit). As a result, the `dbv2` package contains anything that relates to oplog storage, while `oplog` contains the business logic for audit (creation, chain computation, etc.). The `dbv2` package imports the `oplog` package. Also, **create/update/delete operation on oplogs should not generate oplogs**. 
@@ -182,7 +182,7 @@ does **not** deliver, publish, or drain the log; those are application/infrastru
 | `Append(ctx, w Writer, t *Ticket, ops []*oplog.Operation, opt ...Option) (*oplog.Entry, error)` | Build, wrap, chain-hash and insert one entry for the operations of one transaction; redeem `t` in the same transaction. Returns the persisted entry (with its `Hash`) so a caller can anchor or log it. |
 | `Read(ctx, r Reader, domain string, from, to uint32, opt ...Option) ([]*oplog.Entry, error)` | Read a version range, unwrapping payloads. Used by verification, replay, and audit tooling. |
 | `VerifyChain(ctx, r Reader, domain string, from, to uint32, opt ...Option) (*oplog.ChainResult, error)` | Fetch the range and the domain head, then delegate to `oplog.VerifyChain`. `ErrDataLoss` on divergence. |
-| `Head(ctx, r Reader, domain string) (uint32, oplog.Hash, error)` | The domain's current version and chain head, read from the ticket row. |
+| `Head(ctx, r Reader, domain string) (uint32, *wrapping.HashBlob, error)` | The domain's current version and chain head, read from the ticket row. |
 
 `Append` requires a `Ticket`: an entry cannot be written without a reservation, which is what
 makes ordering structural rather than best-effort.
@@ -197,8 +197,8 @@ The corresponding leaf-package surface, which carries all the logic and none of 
 | `NewWhereClause(clause, args...)`, `MarshalArg` / `UnmarshalArg`               | Record a predicate and its bound arguments (§7.4.2)               |
 | `NewEntry(domain, version, prevHash, ops, metadata, createTime)`               | Build an unwrapped, unhashed entry                                |
 | `(*Entry).Encrypt(w wrapping.AEADWrapper, keyID string) error` / `Decrypt(w) error` | AEAD encrypt/decrypt with position bound as AAD (§7.6)             |
-| `Genesis(domain) Hash`, `(*Entry).ComputeHash() Hash`, `MetadataHash(md) Hash` | The chain functions of §7.5                                       |
-| `VerifyChain(entries []*Entry, head Hash) (*ChainResult, error)`               | Pure verification: contiguity, successor links, tail against head |
+| `Genesis(ctx, h, domain)`, `(*Entry).ComputeHash(ctx, h)`, `MetadataHash(ctx, h, md)` — each returning `*wrapping.HashBlob` | The chain functions of §7.5, over an injected `Hasher` (§7.10) |
+| `VerifyChain(ctx, h, entries []*Entry, head *wrapping.HashBlob) (*ChainResult, error)` | Verification: contiguity, successor links, tail against head |
 
 ### 3.7 `Backoff`
 
@@ -482,7 +482,7 @@ AEAD rather than from a per-entry MAC (§7.6).
 | R3 | Tamper-evidence over the *sequence*, not just each record | Hash chain over `prev_hash` (§7.5) |
 | R4 | Confidentiality of operation payloads at rest | AEAD envelope wrapping (§7.6) |
 | R5 | Atomicity with the data change | Entry insert and ticket redemption use the caller's `Writer` |
-| R6 | Independent shards | Per-domain tables, sequence, and chain (§7.2) |
+| R6 | Independent domains | Per-domain sequence and chain; optionally per-domain tables (§7.2) |
 | R7 | Replayable | Operations carry op type, resolved type name, encoded value, field masks, null paths, and the write options that changed what the statement did (§7.4.2) |
 | R8 | Verifiable by a component with no write authority | Verification needs only `Reader` + the unwrapping key |
 
@@ -515,7 +515,7 @@ Physical layout, can be sharded per domain (add suffix `_<domain>` to the table 
 | `oplog_metadata` | Key/value metadata rows referencing entries |
 | `oplog_tickets` | Exactly one row per domain: the domain's sequencer and chain head |
 
-**Sharding (optional)**: Keeping the ticket row in a per-domain table (rather than one shared `oplog_tickets` keyed by domain) makes a shard self-contained: entries, sequence position, and head hash travel and are restored together. Row-level separation in one table would give the same mutual-exclusion property; per-domain tables additionally give the independence R6 requires.
+**Sharding (optional).** Splitting these tables per domain — same schema, a `_<domain>` suffix — makes a domain self-contained: its entries, sequence position and head hash travel and are restored together. Row-level separation in the shared tables already gives the mutual exclusion and the independent chain that R6 requires, so sharding buys operational independence only. It is a migration performed by the DB layer or above, not a runtime behaviour of the audit path, which addresses whatever table `WithTableName` names.
 Domains are created by migration, never at runtime (§7.3). The set of domains is therefore a deploy-time decision and `Ticketer.Domains` is authoritative.
 
 ### 7.3 Ticketing
@@ -524,7 +524,7 @@ The ticket is a **proxy optimistic lock**: a single row per domain whose version
 domain's sequence counter and whose head hash *is* the domain's chain head.
 
 ```
-oplog_tickets_<domain>
+oplog_tickets
   id             serial      primary key
   domain         text        not null unique  -- one row per domain
   version        int         not null         -- last redeemed entry version; 0 when empty
@@ -552,7 +552,7 @@ Protocol, per transaction:
 Properties this yields: `version` is gap-free because it only ever advances by exactly one, from
 an observed value, under CAS; the entry and its sequence advance commit together, so a crash
 cannot leave a numbered hole or an unlinked entry; and the unique index on
-`(domain, version)` in `oplog_entries_<d>` is a second, independent guard against a double
+`(domain, version)` in `oplog_entries` is a second, independent guard against a double
 assignment.
 
 **Seeding is mandatory and is a migration.** For each domain, a migration inserts
@@ -571,17 +571,17 @@ oplog_entries
   prev_hash          bytea       not null      -- hash of version-1, or genesis
   hash               bytea       not null      -- see §7.5
   hash_algorithm     text        not null      -- e.g. "SHA-256"
-  data               bytea       not null      -- AEAD-wrapped, proto-encoded Operations
-  aead_key_name      text        not null      -- wrapping key name that produced `data`
-  aead_key_version   int         not null      -- wrapping key version that produced `data`
+  aead_ciphertext    bytea       not null      -- AEAD-wrapped, proto-encoded Operations
+  aead_key_name      text        not null      -- wrapping key name that produced `aead_ciphertext`
+  aead_key_version   int         not null      -- wrapping key version that produced `aead_ciphertext`
   aead_algorithm     text        not null      -- envelope algorithm identifier
-  aead_key_metadata  bytea                     -- metadata associated with the AEAD ciphertext 
+  aead_metadata      bytea                     -- provider output needed to decrypt (§7.10)
 ```
 
 ```
-oplog_metadata_<domain>
+oplog_metadata
   id             bigserial   primary key
-  oplog_entry_id text        not null      -- FK → oplog_entries_<domain>.public_id, CASCADE
+  oplog_entry_id text        not null      -- FK → oplog_entries.public_id, CASCADE
   key            text        not null
   value          text        not null
                                             -- unique(oplog_entry_id, key)
@@ -663,7 +663,7 @@ The recorded value must have a **proto representation**. `Writer` takes `value a
 | `WithWhereClause` on `Update` / `Delete` | no | Those address at most one row, identified by the primary key in `value`. A predicate that matched changes nothing about the outcome; one that did not match produces no `Operation` |
 | `WithReturnRowsAffected`, `WithQueryTimeout`, `WithSkipDefaultTransaction`, `WithLockForUpdate` | no | Observability, deadlines, and locking discipline. None of them changes the resulting rows |
 | `WithBeforeWrite` / `WithAfterWrite` / `WithVetForWrite` / `WithSkipVetForWrite` | no | Admission control around the write. Whatever a hook itself wrote to the database is its own `Operation` |
-| `WithDomain`, `WithOplogMetadata`, `WithOplogKeyID` | no | Properties of the *entry*, not of a mutation within it |
+| `WithDomain`, `WithOplogMetadata`, `WithOplogKeyName` | no | Properties of the *entry*, not of a mutation within it |
 
 The organizing rule: **an option is recorded when it changes what the successful statement did, and omitted when it could only have stopped it from happening.**
 
@@ -720,12 +720,38 @@ hash             = H( 0x01
                     ‖ be64(version)
                     ‖ prev_hash
                     ‖ be64(create_time_unix_nano)
-                    ‖ lp(aead_key_id) ‖ lp(aead_algorithm)
-                    ‖ lp(payload)                 -- the ciphertext
+                    ‖ be64(update_time_unix_nano)
+                    ‖ lp(aead_key_name) ‖ be32(aead_key_version)
+                    ‖ lp(aead_algorithm) ‖ lp(aead_metadata)
+                    ‖ lp(aead_ciphertext)
                     ‖ metadata_hash )
 
 metadata_hash    = H( 0x03 ‖ Σ over pairs sorted by (key, value) of lp(key) ‖ lp(value) )
 ```
+
+**All four AEAD fields are hash inputs.** `aead_key_name`, `aead_key_version`, `aead_algorithm` and
+`aead_metadata` describe how the ciphertext was produced, and everything needed to reconstruct the
+`CiphertextBlob` for decryption (§7.10). Leaving any of them outside the hash would let an edit to
+a key version or a provider nonce pass verification unnoticed by a party holding no key — which is
+precisely the R8 property the chain exists to give. Tampering with one of them would otherwise
+surface only as a decryption failure, indistinguishable from corruption and invisible to a verifier
+that never decrypts.
+
+**`update_time` is a hash input; it is not in the AAD.** The entry is append-only today, but the
+design deliberately leaves room for chains built in *chunks* — every N entries a head is created
+and anchored with an asymmetric signature — where a legitimate re-wrap rewrites a bounded segment
+rather than the whole history, and append-only becomes a per-chunk property rather than a
+table-wide one. Keeping `update_time` hashed means such a rewrite is recorded rather than silent.
+Keeping it out of the AAD means a re-wrap does not have to reproduce the original timestamp to
+decrypt what it is re-wrapping.
+
+**Re-wrapping requires re-chaining.** The chain covers the ciphertext, so re-encrypting an entry
+changes its `hash` and invalidates every successor's `prev_hash`: the chain from that entry onward
+must be recomputed. That is a real operation — an algorithm or provider retirement (§7.9) forces it
+— and it is, by construction, byte-for-byte indistinguishable from an adversary rewriting history.
+Only an external anchor makes the two distinguishable, which is why chunked chains with signed,
+anchored heads are the shape this design leaves room for, and why unanchored re-chaining must be an
+operationally recorded event.
 
 `version` is a `uint32` on the wire and in the database, but is hashed as `be64`. The fixed 64-bit width is deliberate: widening the column later is then a schema change that leaves every existing hash valid, whereas hashing `be32` would tie the chain function to the current column width permanently. The entry `id` is deliberately **not** a hash input — it identifies the row, while `(domain, version)` identifies the entry's position, and only position needs to be authenticated.
 
@@ -745,14 +771,18 @@ maintained by a *different* row under CAS — an inconsistency between the two i
 The payload is protected by **envelope encryption only**. The per-entry MAC of v1 is removed: it provided edit detection that the chain now provides at the correct granularity, it added a second key-management path, and a MAC proves nothing to a third party who holds the same key. Integrity comes from the chain; confidentiality comes from AEAD; the composition is encrypt-then-hash.
 
 ```
-payload = Encrypt( plaintext = proto(Operations),
-                   aad       = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash
-                                   ‖ be64(create_time_unix_nano) )
+aead_ciphertext = Encrypt( keyName,
+                           plaintext = proto(Operations),
+                           aad       = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash )
 ```
 
-Binding position into the AAD means a ciphertext lifted from one entry and pasted into another fails authenticated decryption, independently of the chain. Decryption failure is `ErrDataLoss`, never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event
+Binding `version` into the AAD means a ciphertext lifted from one entry and pasted into another fails authenticated decryption, independently of the chain. That matters because the chain alone does not stop it: the hash is unkeyed, so an adversary with write access to the entries table can transplant a ciphertext and recompute a consistent hash. Forging the AAD binding instead requires the encryption key, which is not in the database. The two mechanisms therefore cover different adversaries — the chain catches deletion, reordering and truncation; the AAD catches transplant-with-rehash — and neither subsumes the other. The AAD also protects the path where `Oplog.Read` decrypts a range without `VerifyChain` having run first, where it is the only binding in force.
 
-The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a silent plaintext write. `WithOplogKeyID` names the key the wrapper should use and may be overridden per operation for rotation windows; `aead_key_id` and `aead_algorithm` are recorded per entry so entries written under a retired key remain readable. Key management, rotation schedules, and the KMS integration itself are outside the layer.
+`update_time` is deliberately **not** in the AAD, though it is in the hash (§7.5): a re-wrap must be able to decrypt what it is re-wrapping without first reproducing the original timestamp.
+
+Decryption failure surfaces to an oplog caller as `ErrDataLoss`, never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event. The wrapper itself reports the generic `CodeUnwrapping`; the translation happens at the audit layer's boundary (§7.10).
+
+The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a silent plaintext write. `WithOplogKeyName` names the key the wrapper should use and may be overridden per operation for rotation windows; `aead_key_name`, `aead_key_version`, `aead_algorithm` and `aead_metadata` are recorded per entry so entries written under a retired key remain readable. Key management, rotation schedules, and the KMS integration itself are outside the layer.
 
 ### 7.7 Write flow and the two styles
 
@@ -784,8 +814,13 @@ This preserves the transaction boundary in the log, which per-mutation entries d
 
 Verification is split along the §2.1 line, and the split is deliberate — the fetch is trivial, the check is not:
 
-- `oplog.VerifyChain(entries, head)` — **pure**. Recomputes `hash` for each entry, checks
-  that each entry's `prev_hash` equals its predecessor's recomputed hash, checks version contiguity, and checks the last recomputed hash against `head` when the range ends a the domain head. Returns a `ChainResult` reporting the range verified, the recomputed head, an the first divergent version if any; divergence is `ErrDataLoss`. No database, no context, no I/ — this is the function that gets adversarial test vectors.
+- `oplog.VerifyChain(ctx, h, entries, head)` — **no database**. Recomputes `hash` for each entry
+  through the injected `Hasher`, checks that each entry's `prev_hash` equals its predecessor's
+  recomputed hash, checks version contiguity, and checks the last recomputed hash against `head`
+  when the range ends at the domain head. Returns a `ChainResult` reporting the range verified, the
+  recomputed head, and the first divergent version if any; divergence is `ErrDataLoss`. It is not a
+  *pure* function — the `Hasher` may reach a provider (§7.10) — but it touches no storage and takes
+  no `Reader`, so a stub `Hasher` is all its adversarial test vectors require.
 - `Oplog.VerifyChain(ctx, r, domain, from, to)` — reads the entry range and the ticket head through the `Reader` and delegates. A verifier therefore needs only read authority, an needs the unwrapping key only if it also wants to *read* operations: the chain covers ciphertex (§7.5), so detecting edits, deletions, reordering and tail truncation requires no decryption.
 
 Replay is an application concern: the layer exposes `Read` (which unwraps payloads and returns ordered operations) and stops there. It provides no apply-to-target machinery, no replication transport, and no drain/publish loop.
@@ -795,6 +830,61 @@ Replay is an application concern: the layer exposes `Read` (which unwraps payloa
 Merkle trees and inclusion/consistency proofs; external anchoring, witness cosigning, or WORM export; digital signatures and non-repudiation; forward-secure key ratcheting; log delivery, publication, or consumer dedup; retention policy. Each is a real requirement for a hardened audit system, and each is deferred deliberately (§10) rather than half-implemented.
 
 ---
+
+### 7.10 The crypto seams: `AEADWrapper` and `Hasher`
+
+Both interfaces live in `internal/wrapping` and are injected at DB construction — `WithOplogWrapper`
+and `WithHasher` (§8.1). Neither the `oplog` nor the `dbv2` package names an algorithm, a key, or a
+provider anywhere in its code. **That is the point of both seams:** an audit log outlives the
+cryptography that protected it, so the algorithm in force must be a deployment decision, never a
+constant compiled into the layer that happens to be writing entries this year.
+
+#### `AEADWrapper`
+
+```go
+Encrypt(ctx, keyName string, plaintext, aad []byte) (*CiphertextBlob, error)
+Decrypt(ctx, blob *CiphertextBlob, aad []byte) ([]byte, error)
+```
+`CiphertextBlob` carries the ciphertext plus everything needed to open it again: `KeyName`, `KeyVersion`, `AlgorithmName`, and the provider-specific `ProviderOutput`. **The entry row is that blob, persisted** — `aead_ciphertext`, `aead_key_name`, `aead_key_version`, `aead_algorithm`, and `aead_metadata` (the encoded `ProviderOutput`) map one-to-one onto its fields, and the audit path does nothing more than take the blob apart on write and reassemble it on read. No field is stored twice, and no field of the blob is discarded.
+
+Rotation therefore needs no special handling: `Decrypt` reads the key name and version *from the
+blob*, so an entry written under a retired key version stays readable while new entries use the
+current one. `keyName` is a per-call argument to `Encrypt` — supplied by `WithOplogKeyName` — the wrapper is not bound to a key.
+
+The provider is **not** recorded on the entry, and neither, strictly, need the algorithm be: a key
+version determines both. See §7.9 for why one of them is nevertheless kept as a column.
+
+#### `Hasher`
+
+```go
+Hash(ctx, data []byte) (*HashBlob, error)
+Verify(ctx, blob *HashBlob, data []byte) error
+```
+
+The contract is deliberately asymmetric, and the asymmetry is what makes hash migration work:
+
+- **`Hash` writes with one algorithm** — whatever the configured instance uses (say SHA-512). There is no algorithm parameter, because the writer never has a legitimate reason to choose one per call.
+- **`Verify` reads many.** It takes the `HashBlob`, whose `AlgorithmName` names the algorithm that produced the hash, and verifies under *that* algorithm. This is what lets a chain written under SHA-256 still verify after the deployment has moved to SHA-512, and it is why `hash_algorithm` is stored on every entry.
+
+Chain verification therefore calls `Verify`, never `Hash`-and-compare: re-hashing a historical entry
+with today's algorithm would fail on every entry written before the migration.
+
+**The cost, accepted deliberately.** `Hash` and `Verify` take a `ctx` and return an error, so the
+implementation may be remote. Three consequences follow, and all three are the price of not
+hardcoding the algorithm:
+
+- The chain functions of §7.5 are not pure. They take `(ctx, Hasher)` and return errors.
+- `VerifyChain` over a range is one `Verify` call per entry, so verifying a large range may be I/O-bound. Range size is the caller's decision (`from`, `to`).
+- Tests substitute a stub `Hasher`. The functions remain storage-free, which is the property §2.1 actually needs; purity was a means to it, not the requirement itself.
+
+#### Error translation at the boundary
+
+Both interfaces are generic: they serve any caller, not just the audit log, and report
+`CodeWrapping` / `CodeUnwrapping` for a failed encrypt / decrypt and `CodeDataLoss` for a hash
+mismatch. The audit layer translates on the way out — **a payload that will not decrypt or a hash
+that will not verify is `ErrDataLoss` to an oplog caller** (§4), because in this context it is an
+integrity event and never a caller mistake. The wrapper should not have to know that; the oplog
+layer does.
 
 ## 8. Options
 
@@ -816,8 +906,9 @@ example `WithOperation` together with `WithOplog`, or `WithOplog` together with 
 | `WithSlowQueryThreshold(d)` | Warn-level `"slow query"` logging above `d` (default 200 ms) | Contention and gray-failure diagnosis |
 | `WithDebug()` | Verbose per-statement logging | Local development and targeted incident debugging — never a default |
 | `WithQueryTimeout(d)` | A default per-statement deadline (`statement_timeout`), bounding held locks and gray-failure blast radius | Always set; overridable per call |
-| `WithOplogWrapper(w)` | Supplies the AEAD envelope wrapper. **Required** for any oplog write; without it `WithOplog`/`Append` fail rather than writing plaintext | Set once at startup from the crypto subsystem |
-| `WithOplogKeyID(keyID)` | Names the wrapping key used for oplog payloads (DB-level default) | Set once at startup from deployment config |
+| `WithOplogWrapper(w)` | Supplies the `AEADWrapper` (§7.10). **Required** for any oplog write; without it `WithOplog`/`Append` fail rather than writing plaintext | Set once at startup from the crypto subsystem |
+| `WithHasher(h)` | Supplies the `Hasher` (§7.10) used for the chain. **Required** for any oplog write or chain verification; the layer names no hash algorithm of its own | Set once at startup from the crypto subsystem |
+| `WithOplogKeyName(keyName)` | Names the wrapping key used for oplog payloads (DB-level default) | Set once at startup from deployment config |
 | `WithLogger(logger)` | Bridges the GORM's logs into the given `slog.Logger` | Set once at startup from deployment config |
 
 ### 8.2 Result shaping (reads, and `Update`/`Delete` predicates)
@@ -827,7 +918,7 @@ example `WithOperation` together with `WithOplog`, or `WithOplog` together with 
 | `WithWhereClause(where, args...)` | An additional parameterized predicate; the layer owns parameterization, the caller owns meaning | Reads; and `Update`/`Delete` for arbitrary guards beyond a version CAS |
 | `WithLimit(n)` | Bounded result sets | Outbox/oplog relay batches, reconciler sweeps, paginated list APIs |
 | `WithOrder(order)` | Deterministic ordering | Anything paged; FIFO draining (`create_time asc`); oplog reads (`version asc`) |
-| `WithTableName(name)` | Targets an alternate table for one call | Shards, partitions, migration shadow tables; how the oplog reaches `oplog_entries_<domain>` |
+| `WithTableName(name)` | Targets an alternate table for one call | Shards, partitions, migration shadow tables; how the oplog reaches a shard for `oplog_entries` |
 
 ### 8.3 Write shaping
 
@@ -880,7 +971,7 @@ additive, not a replacement.
 | `WithOperation(*oplog.Operation)` | Fills a caller-owned operation descriptor (op type, resolved table name, encoded value, field masks) instead of writing an entry, so several mutations can be emitted as **one entry per transaction**. Filled before `WithAfterWrite` runs, so the hook may act on it | Multi-mutation transactions — the recommended default. Mutually exclusive with `WithOplog` |
 | `WithOplog()` | Acquires a ticket, builds a one-operation entry, appends and redeems, all in the write's transaction | Genuinely single-mutation transactions only. Mutually exclusive with `WithOperation`, `WithBeforeWrite` and `WithAfterWrite` — it is itself a fixed pair of hooks performing the audit write |
 | `WithOplogMetadata(map[string]string)` | Attaches queryable key/value context (actor, request id, scope) to the entry; included in the chain hash, so it is as tamper-evident as the payload | `Oplog.Append`, and per-write when using `WithOplog` |
-| `WithOplogKeyID(keyID)` | Per-operation override of the wrapping key | Key-rotation windows |
+| `WithOplogKeyName(keyName)` | Per-operation override of the wrapping key | Key-rotation windows |
 | `WithTicket(*Ticket)` | Supplies an already-acquired reservation to a write that would otherwise fetch its own | Composing several writes and one entry under one reservation; passing a reservation across repository boundaries |
 
 `WithOplogWrapper` is construction-only (§8.1): the wrapper is deployment infrastructure, and
@@ -984,8 +1075,8 @@ floor: the primitives every pattern in `distributed-failure-modes.md` is built o
 | **0 — Foundation** | `Reader`/`Writer`/`ReadWriter`, `DB`, `Open`, pool config, `Escape`, generics, slog logger, error translation and the full typed vocabulary of §4, `wrapError`, default retry classifier | Nothing else is testable until the seam executes and errors carry meaning |
 | **1 — Correctness primitives** | `WithVersion` + `WithReturnRowsAffected` + `ErrStaleVersion` (distinct from `ErrRecordNotFound`), `WithOnConflict`, `WithFieldMasks`/`WithNullPaths`, `DoTx` with `WithRetryLimit`/`WithBackoff`/`WithRetryable` | Optimistic locking and idempotent writes are the base of every robustness pattern above the layer |
 | **2 — Transaction integrity** | `IsTx`, join-vs-`WithNestedTransaction` semantics, `WithTxIsolation`, `WithReadOnly`, `Now(ctx)`, hook signature with tx-scoped `Reader`/`Writer`, hook transaction contract with `WithHooksRetries` | Makes the orchestrator/repository layering realizable and in-tx side effects possible |
-| **3a — Audit structure** | Leaf `internal/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Encrypt`/`Decrypt` with AAD binding, pure `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
-| **3b — Audit persistence** | In `internal/dbv2`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyID` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
+| **3a — Audit structure** | Leaf `internal/oplog`: `Operation`/`Operations` encoding, `Entry`, `Genesis`/`ComputeHash`/`MetadataHash`, AEAD `Encrypt`/`Decrypt` with AAD binding, `VerifyChain` | Database-free, so it lands and is fully tested (including adversarial chain vectors) independently of everything else |
+| **3b — Audit persistence** | In `internal/dbv2`: entry/metadata schema per domain, `Ticketer`, `Oplog.Append`/`Read`/`VerifyChain`/`Head`, `WithDomain`/`WithOperation`/`WithOplog`/`WithOplogMetadata`/`WithTicket`/`WithOplogKeyName` | Depends on 3a and on phases 1–2 (CAS + rows-affected for ticket redemption, tx-scoped writes, transaction time) |
 | **4 — Schema and bootstrap** | `Migrator` with advisory-lock single-runner, dirty-state reporting, `WithPreMigrationHook`, per-domain oplog table creation and idempotent ticket seeding | Ticket seeding depends on `WithOnConflict` and the advisory lock; runtime ticketing depends on seeding |
 | **5 — Operational** | `SwapSafeDB`/`Swap`, `CircuitBreaker` wiring, `WithQueryTimeout`, advisory-lock API, replica routing with `WithPrimary`/`WithLSNWait` | Multi-replica and multi-node safety, on top of a correct core |
 | **6 — Ergonomics** | `LookupWhere`, `Query`, `Exec`, `ScanRows`, `WithLimit`/`WithOrder`, `WithLockForUpdate` | Removes the remaining pressure to reach for `Escape` |

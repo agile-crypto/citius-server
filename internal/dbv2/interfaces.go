@@ -181,7 +181,7 @@ type Writer interface {
 	//   - [WithOplog]               — write an audit entry in this transaction.
 	//   - [WithDomain]              — select the audit shard.
 	//   - [WithOplogMetadata]       — attach key/value context to the audit entry.
-	//   - [WithOplogKeyID]          — override the audit wrapping key.
+	//   - [WithOplogKeyName]        — override the audit wrapping key.
 	Create(ctx context.Context, value any, opt ...Option) error
 
 	// Update writes value back to the database, keyed by its primary key.
@@ -216,7 +216,7 @@ type Writer interface {
 	//   - [WithOplog]               — write an audit entry in this transaction.
 	//   - [WithDomain]              — select the audit shard.
 	//   - [WithOplogMetadata]       — attach key/value context to the audit entry.
-	//   - [WithOplogKeyID]          — override the audit wrapping key.
+	//   - [WithOplogKeyName]        — override the audit wrapping key.
 	Update(ctx context.Context, value any, opt ...Option) error
 
 	// Delete removes the row identified by value's primary key.
@@ -242,7 +242,7 @@ type Writer interface {
 	//   - [WithOplog]               — write an audit entry in this transaction.
 	//   - [WithDomain]              — select the audit shard.
 	//   - [WithOplogMetadata]       — attach key/value context to the audit entry.
-	//   - [WithOplogKeyID]          — override the audit wrapping key.
+	//   - [WithOplogKeyName]        — override the audit wrapping key.
 	Delete(ctx context.Context, value any, opt ...Option) error
 
 	// DeleteWhere removes every row matching where/args. model is an empty struct
@@ -256,7 +256,7 @@ type Writer interface {
 	//   - [WithOplog]               — write an audit entry in this transaction.
 	//   - [WithDomain]              — select the audit shard.
 	//   - [WithOplogMetadata]       — attach key/value context to the audit entry.
-	//   - [WithOplogKeyID]          — override the audit wrapping key.
+	//   - [WithOplogKeyName]        — override the audit wrapping key.
 	DeleteWhere(ctx context.Context, model any, where string, args []any, opt ...Option) error
 
 	// Exec runs a parameterized raw DML statement (INSERT/UPDATE/DELETE/DDL).

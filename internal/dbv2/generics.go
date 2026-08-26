@@ -117,7 +117,7 @@ func FindWhere[T any](ctx context.Context, r Reader, where string, args []any, o
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 //
 // Example:
 //
@@ -150,7 +150,7 @@ func Create[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 //
 // Example:
 //
@@ -179,7 +179,7 @@ func Update[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 //
 // Example:
 //
@@ -198,7 +198,7 @@ func Delete[T any](ctx context.Context, w Writer, value *T, opt ...Option) error
 //   - [WithOplog]              — write an audit entry in this transaction.
 //   - [WithDomain]             — select the audit shard.
 //   - [WithOplogMetadata]      — attach key/value context to the audit entry.
-//   - [WithOplogKeyID]         — override the audit wrapping key.
+//   - [WithOplogKeyName]       — override the audit wrapping key.
 //
 // Example:
 //

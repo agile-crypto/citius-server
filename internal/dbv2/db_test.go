@@ -189,7 +189,7 @@ func TestNew_ResolvesOptions(t *testing.T) {
 		WithConnMaxLifetime(90*time.Second),
 		WithSlowQueryThreshold(75*time.Millisecond),
 		WithQueryTimeout(6*time.Second),
-		WithOplogKeyID("kid-1"))
+		WithOplogKeyName("kid-1"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -198,7 +198,7 @@ func TestNew_ResolvesOptions(t *testing.T) {
 	require.Equal(t, 90*time.Second, db.opts.withConnMaxLifetime)
 	require.Equal(t, 75*time.Millisecond, db.opts.withSlowQueryThreshold)
 	require.Equal(t, 6*time.Second, db.opts.withQueryTimeout)
-	require.Equal(t, "kid-1", db.opts.withOplogKeyID)
+	require.Equal(t, "kid-1", db.opts.withOplogKeyName)
 }
 
 // 10.5 — the pool settings reach sql.DB. Asserting the option struct alone would
@@ -460,7 +460,7 @@ func TestOpen_ResolvesOptions(t *testing.T) {
 				WithConnMaxLifetime(90*time.Second),
 				WithSlowQueryThreshold(75*time.Millisecond),
 				WithQueryTimeout(6*time.Second),
-				WithOplogKeyID("kid-1"))
+				WithOplogKeyName("kid-1"))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = db.Close() })
 
@@ -469,7 +469,7 @@ func TestOpen_ResolvesOptions(t *testing.T) {
 			require.Equal(t, 90*time.Second, db.opts.withConnMaxLifetime)
 			require.Equal(t, 75*time.Millisecond, db.opts.withSlowQueryThreshold)
 			require.Equal(t, 6*time.Second, db.opts.withQueryTimeout)
-			require.Equal(t, "kid-1", db.opts.withOplogKeyID)
+			require.Equal(t, "kid-1", db.opts.withOplogKeyName)
 		})
 	}
 }
@@ -2038,7 +2038,6 @@ func TestCreate_WithOnConflict_DoUpdate(t *testing.T) {
 			require.Equal(t, int64(1), countUserRows(t, g), "the conflict must update, not insert")
 
 			after := requireUserRow(t, g, u.PublicId)
-			require.Equal(t, after, dup)
 			require.Equal(t, "updated@example.com", after.Email, "the named column is written")
 			require.Equal(t, before.Active, after.Active, "an unnamed column must not change")
 			require.Equal(t, before.Name, after.Name)

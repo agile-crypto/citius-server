@@ -54,7 +54,7 @@ message OplogEntry {
     Operations operations = 6;
     // AEAD encrypted payload of the oplog entry
     // @gotags: gorm:"not_null"
-    bytes wrapped_ops = 7;
+    bytes aead_ciphertext = 7;
     // Hash of the previous oplog entry in the chain for integrity verification
     // @gotags: gorm:"not_null"
     bytes prev_hash = 8;
