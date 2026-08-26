@@ -41,36 +41,43 @@ message OplogEntry {
     string public_id = 1 [(buf.validate.field).string = {prefix: "opl_", min_len: 5}];
     // @gotags: gorm:"not_null"
     caas.timestamp.v1.Timestamp create_time = 2;
+    // @gotags: gorm:"not_null"
+    caas.timestamp.v1.Timestamp update_time = 3;
     // Version number for oplog ordering per domain
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
-    uint32 version = 3;
+    uint32 version = 4;
     // Domain associated with the oplog entry (eg. used for sharding)
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
-    string domain = 4;
+    string domain = 5;
     // Proto-encoded operations of the oplog entry
-    // @gotags: gorm:"-" wrapping:"pt,payload"
-    bytes payload = 5;
+    // @gotags: gorm:"-"
+    Operations operations = 6;
     // AEAD encrypted payload of the oplog entry
-    // @gotags: gorm:"column:data;not_null" wrapping:"ct,payload"
-    bytes ct_payload = 6;
+    // @gotags: gorm:"not_null"
+    bytes wrapped_ops = 7;
     // Hash of the previous oplog entry in the chain for integrity verification
     // @gotags: gorm:"not_null"
-    bytes prev_hash = 7;
+    bytes prev_hash = 8;
     // Hash of the oplog entry for integrity verification
     // @gotags: gorm:"not_null"
-    bytes hash = 8;
+    bytes hash = 9;
     // ID of the hash algorithm used to compute the hash of the oplog entry
     // @gotags: gorm:"not_null"
-    string hash_algorithm = 9;
+    string hash_algorithm = 10;
+    // Name of the AEAD key used to encrypt the payload
+    // @gotags: gorm:"not_null"
+    string aead_key_name = 11;
+    // Version of the AEAD key used to encrypt the payload
+    // @gotags: gorm:"not_null"
+    uint32 aead_key_version = 12;
     // ID of the AEAD algorithm used to encrypt the payload
     // @gotags: gorm:"not_null"
-    string aead_algorithm = 10;
-    // ID of the AEAD key used to encrypt the payload
-    // @gotags: gorm:"not_null"
-    string aead_key_id = 11;
+    string aead_algorithm = 13;
+    // Metadata associated with the AEAD ciphertext (eg. provider output)
+    bytes aead_metadata = 14;
     // Metadata associated with the oplog entry (key-value pairs for additional information)
     // @gotags: gorm:"foreignKey:OplogEntryID;constraint:OnDelete:CASCADE"
-    repeated Metadata metadata = 12;
+    repeated Metadata metadata = 15;
 }
 
 // Metadata represents additional information associated with an OplogEntry.

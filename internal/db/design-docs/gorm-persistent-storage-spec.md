@@ -507,21 +507,16 @@ Sharding is not an optimization; it is a correctness and independence boundary:
   head, so a shard can be verified, replayed, replicated, retained, or restored entirely
   independently of the others.
 
-Physical layout, one set per domain `d`:
+Physical layout, can be sharded per domain (add suffix `_<domain>` to the table names). By default, no suffix and no sharding.
 
 | Table | Contents |
 |---|---|
-| `oplog_entries_<d>` | The entries of domain `d` |
-| `oplog_metadata_<d>` | Key/value metadata rows referencing entries of domain `d` |
-| `oplog_tickets_<d>` | Exactly one row: the domain's sequencer and chain head |
+| `oplog_entries` | The oplog entries |
+| `oplog_metadata` | Key/value metadata rows referencing entries |
+| `oplog_tickets` | Exactly one row per domain: the domain's sequencer and chain head |
 
-Keeping the ticket row in a per-domain table (rather than one shared `oplog_tickets` keyed by
-domain) makes a shard self-contained: entries, sequence position, and head hash travel and are
-restored together. Row-level separation in one table would give the same mutual-exclusion
-property; per-domain tables additionally give the independence R6 requires.
-
-Domains are created by migration, never at runtime (§7.3). The set of domains is therefore a
-deploy-time decision and `Ticketer.Domains` is authoritative.
+**Sharding (optional)**: Keeping the ticket row in a per-domain table (rather than one shared `oplog_tickets` keyed by domain) makes a shard self-contained: entries, sequence position, and head hash travel and are restored together. Row-level separation in one table would give the same mutual-exclusion property; per-domain tables additionally give the independence R6 requires.
+Domains are created by migration, never at runtime (§7.3). The set of domains is therefore a deploy-time decision and `Ticketer.Domains` is authoritative.
 
 ### 7.3 Ticketing
 
@@ -551,11 +546,8 @@ Protocol, per transaction:
    `ticket.PrevHash`, inserts the entry, and calls
    **`RedeemTicket(ctx, w, ticket, entryHash)`**, which executes
    `UPDATE oplog_tickets SET version = t.Version+1, prev_hash = $head WHERE domain = t.Domain AND version = t.Version`.
-   Zero rows affected ⇒ `ErrTicketAlreadyRedeemed`. The `domain` predicate is what makes the CAS
-   address the right row now that the primary key is a surrogate `id` rather than the domain.
-5. **Commit.** On `ErrTicketAlreadyRedeemed` the transaction rolls back and `DoTx` retries the
-   whole unit of work — which re-reads the ticket and re-chains onto the winner's entry. The
-   default retry classifier treats it as retryable.
+   Zero rows affected ⇒ `ErrTicketAlreadyRedeemed`. The `domain` predicate is what makes the CAS address the right row now that the primary key is a surrogate `id` rather than the domain.
+5. **Commit.** On `ErrTicketAlreadyRedeemed` the transaction rolls back and `DoTx` retries the whole unit of work — which re-reads the ticket and re-chains onto the winner's entry. The default retry classifier treats it as retryable.
 
 Properties this yields: `version` is gap-free because it only ever advances by exactly one, from
 an observed value, under CAS; the entry and its sequence advance commit together, so a crash
@@ -565,25 +557,25 @@ assignment.
 
 **Seeding is mandatory and is a migration.** For each domain, a migration inserts
 `(domain, version = 1, prev_hash = genesis(domain), hash_algorithm)` with
-`ON CONFLICT DO NOTHING`, under the migration advisory lock (§3.9). A ticket row that does not
-exist cannot be optimistically locked; lazily creating it at runtime reintroduces the seeding
-race (#14). `GetTicket` on an unseeded domain returns `ErrTicketNotFound` and must not create
-the row.
+`ON CONFLICT DO NOTHING`, under the migration advisory lock (§3.9). A ticket row that does not exist cannot be optimistically locked; lazily creating it at runtime reintroduces the seeding race (#14). `GetTicket` on an unseeded domain returns `ErrTicketNotFound` and must not create the row.
 
 ### 7.4 Entry structure
 
 ```
 oplog_entries
-  public_id      text        primary key   -- prefixed ULID, "opl_…"
-  domain         text        not null      -- unique(domain, version)
-  version        int         not null      -- ticket-allocated; unique(domain, version)
-  create_time    timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
-  prev_hash      bytea       not null      -- hash of version-1, or genesis
-  hash           bytea       not null      -- see §7.5
-  hash_algorithm text        not null      -- e.g. "SHA-256"
-  data           bytea       not null      -- AEAD-wrapped, proto-encoded Operations
-  aead_key_id    text        not null      -- wrapping key that produced `data`
-  aead_algorithm text        not null      -- envelope algorithm identifier
+  public_id          text        primary key   -- prefixed ULID, "opl_…"
+  domain             text        not null      -- unique(domain, version)
+  version            int         not null      -- ticket-allocated; unique(domain, version)
+  create_time        timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
+  update_time        timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
+  prev_hash          bytea       not null      -- hash of version-1, or genesis
+  hash               bytea       not null      -- see §7.5
+  hash_algorithm     text        not null      -- e.g. "SHA-256"
+  data               bytea       not null      -- AEAD-wrapped, proto-encoded Operations
+  aead_key_name      text        not null      -- wrapping key name that produced `data`
+  aead_key_version   int         not null      -- wrapping key version that produced `data`
+  aead_algorithm     text        not null      -- envelope algorithm identifier
+  aead_key_metadata  bytea                     -- metadata associated with the AEAD ciphertext 
 ```
 
 ```
@@ -601,31 +593,19 @@ an entry carries one value per key and as many keys as the caller attaches.
 `create_time` is supplied by the layer from `Writer.Now(ctx)` and is a hash input. It does not define oplog ordering: **ordering is by
 `version` alone.**
 
-Entries and their metadata are **append-only**. No `update_time` column exists; the layer offers
-no method that updates or deletes an entry. Retention (dropping a whole shard prefix) is an
-operational action performed outside the layer and, once the chain is anchored externally,
-recorded as such.
+Entries and their metadata are **append-only**. The `update_time` exists if needed in future use-cases, however, the layer currently offers no method to update or delete an entry. Update/Deletion of entries may happen if oplog entries are re-encrypted (eg. algorithm migration). Retention (dropping a whole shard prefix) is an operational action performed outside the layer and, once the chain is anchored externally, recorded as such.
 
-The payload plaintext is a proto-encoded operation queue (`Operations`). Operations are ordered
-within the queue in the order the layer executed them, and the queue is sealed when the entry is
-built. Their structure is specified in §7.4.1.
+The payload plaintext is a proto-encoded operation queue (`Operations`). Operations are ordered within the queue in the order the layer executed them, and the queue is sealed when the entry is built. Their structure is specified in §7.4.1.
 
 ### 7.4.1 Functional architecture of the audit types
 
 The audit subsystem has five value types. Each exists as a proto message under
-`proto/server/store` (the persisted schema) and as a Go type in `internal/oplog` that wraps it and
-carries the behaviour. The split is the one §2 draws: **proto owns the encoding, Go owns the
-logic.** A type gets a proto definition if and only if it crosses the persistence boundary — the
-payload is bytes read back later, possibly by a different binary, so its shape must be a declared,
-field-numbered, forward-compatible schema rather than "whatever the Go struct looked like at the
-commit that wrote the row". In-memory types (`dbv2.Option`, `dbv2.OnConflict`, `dbv2.LockMode`,
-the hook signatures) stay Go-only; the proto `OnConflict` is not a replacement for `dbv2.OnConflict`
-but the recorded shadow of it, and the layer converts one to the other when it fills an operation.
+`proto/server/store` (the persisted schema) and as a Go type in `internal/oplog` that wraps it and carries the behaviour. The split is the one §2 draws: **proto owns the encoding, Go owns the logic.** A type gets a proto definition if and only if it crosses the persistence boundary — the payload is bytes read back later, possibly by a different binary, so its shape must be a declared, field-numbered, forward-compatible schema rather than "whatever the Go struct looked like at the commit that wrote the row". In-memory types (`dbv2.Option`, `dbv2.OnConflict`, `dbv2.LockMode`, the hook signatures) stay Go-only; the proto `OnConflict` is not a replacement for `dbv2.OnConflict` but the recorded shadow of it, and the layer converts one to the other when it fills an operation.
 
 | Type | Represents | Persisted as |
 |---|---|---|
-| `Entry` | One atomic mutation of the storage — a whole transaction — sequenced within a domain and chained to its predecessor | A row in `oplog_entries_<d>` |
-| `Metadata` | Queryable key/value context on an entry (actor, request id, scope). Not part of the payload; hashed into the entry (§7.5) | A row in `oplog_metadata_<d>` |
+| `Entry` | One atomic mutation of the storage — a whole transaction — sequenced within a domain and chained to its predecessor | A row in `oplog_entries` |
+| `Metadata` | Queryable key/value context on an entry (actor, request id, scope). Not part of the payload; hashed into the entry (§7.5) | A row in `oplog_metadata` |
 | `Operations` | The ordered, sealed queue of the mutations one entry describes | The entry's payload plaintext, before AEAD wrapping |
 | `Operation` | One successful mutation performed through the `Writer` | An element of the queue |
 | `OperationOptions` | The write options of that mutation that materially change what it did | A field of `Operation` |
@@ -641,16 +621,12 @@ nothing else, must be enough to reproduce the mutation the transaction performed
 
 Two `Writer` methods are outside this contract, deliberately:
 
-- **`Exec`** — a raw DML statement. The layer cannot know what rows it touched or what shape they
-  had, so recording an audit entry for it is the *caller's* responsibility, not the layer's.
-- **`Escape`** — the raw-GORM hatch. It bypasses the write choke point entirely; auditing what
-  happens inside it is part of the cost the caller accepts when reaching for it (§3.10).
+- **`Exec`** — a raw DML statement. The layer cannot know what rows it touched or what shape they had, so recording an audit entry for it is the *caller's* responsibility, not the layer's.
+- **`Escape`** — the raw-GORM hatch. It bypasses the write choke point entirely; auditing what happens inside it is part of the cost the caller accepts when reaching for it (§3.10).
 
 **Only successful mutations are recorded.** A statement that affected no row produces no
 `Operation` at all: a compare-and-swap that lost, a guard predicate that did not match, an
-`ON CONFLICT DO NOTHING` that absorbed a duplicate. This is not an incidental property — it is what
-lets the recorded form omit every option whose only power is to *prevent* the write (see the
-options table below).
+`ON CONFLICT DO NOTHING` that absorbed a duplicate. This is not an incidental property — it is what lets the recorded form omit every option whose only power is to *prevent* the write (see the options table below).
 
 | Field | Role |
 |---|---|
@@ -689,15 +665,11 @@ The recorded value must have a **proto representation**. `Writer` takes `value a
 | `WithBeforeWrite` / `WithAfterWrite` / `WithVetForWrite` / `WithSkipVetForWrite` | no | Admission control around the write. Whatever a hook itself wrote to the database is its own `Operation` |
 | `WithDomain`, `WithOplogMetadata`, `WithOplogKeyID` | no | Properties of the *entry*, not of a mutation within it |
 
-The organizing rule: **an option is recorded when it changes what the successful statement did, and
-omitted when it could only have stopped it from happening.**
+The organizing rule: **an option is recorded when it changes what the successful statement did, and omitted when it could only have stopped it from happening.**
 
 ### 7.4.3 The payload plaintext boundary
 
-The operations of a transaction are an ordered **FIFO sequence**, and protobuf preserves the order
-of a repeated field, so position carries the execution order on its own: no sequence number is
-recorded per operation, and no queue container type exists. `Operations` is the `repeated
-Operation` message and nothing more.
+The operations of a transaction are an ordered **FIFO sequence**, and protobuf preserves the order of a repeated field, so position carries the execution order on its own: no sequence number is recorded per operation, and no queue container type exists. `Operations` is the `repeated Operation` message and nothing more.
 
 What does need to exist is a single boundary where that sequence becomes the payload plaintext:
 
@@ -708,13 +680,10 @@ What does need to exist is a single boundary where that sequence becomes the pay
 
 #### Representing a `WhereClause`
 
-A recorded predicate is the clause text — a plain string, verbatim as the caller supplied it,
-including its `?` placeholders — plus its bound arguments in placeholder order. The arguments are
-the hard part: `WithWhereClause` takes `args ...any`, and `any` has no proto counterpart.
+A recorded predicate is the clause text — a plain string, verbatim as the caller supplied it, including its `?` placeholders — plus its bound arguments in placeholder order. The arguments are the hard part: `WithWhereClause` takes `args ...any`, and `any` has no proto counterpart.
 
 Each argument is recorded as a `QueryArg`, a `oneof` whose value space is that of
-`database/sql`'s **`driver.Value`** — the normalized form every argument is reduced to before it
-reaches the driver, and therefore the form GORM itself ends up passing down — plus a list case:
+`database/sql`'s **`driver.Value`** — the normalized form every argument is reduced to before it reaches the driver, and therefore the form GORM itself ends up passing down — plus a list case:
 
 | Go value | `QueryArg` case |
 |---|---|
@@ -730,41 +699,18 @@ reaches the driver, and therefore the form GORM itself ends up passing down — 
 
 Three choices deserve their reasons.
 
-**Why the `driver.Value` space.** It is the exact set of things that can actually reach the
-database. Anchoring the recorded space to it means the schema is closed and total: there is no
-argument the layer can legitimately bind that the record cannot express, and no recorded case that
-could not have been bound. A wider space would admit values that never replay; a narrower one would
-force a lossy widening.
+**Why the `driver.Value` space.** It is the exact set of things that can actually reach the database. Anchoring the recorded space to it means the schema is closed and total: there is no argument the layer can legitimately bind that the record cannot express, and no recorded case that could not have been bound. A wider space would admit values that never replay; a narrower one would force a lossy widening.
 
-**Why `int_value` and `uint_value` are separate cases.** A `uint64` above `math.MaxInt64` does not
-survive a trip through `int64`. Keeping the unsigned case distinct is what makes the round trip
-total rather than nearly total.
+**Why `int_value` and `uint_value` are separate cases.** A `uint64` above `math.MaxInt64` does not survive a trip through `int64`. Keeping the unsigned case distinct is what makes the round trip total rather than nearly total.
 
-**Why a `oneof` and not `structpb.Value` or `google.protobuf.Any`.** `structpb.Value` covers only
-null, bool, double, string, list and struct: it cannot hold an `int64` above 2⁵³ without silent
-precision loss, cannot distinguish `[]byte` from a base64 string, and has no `time.Time`. For an
-audit record those are not cosmetic gaps — they are cases where the replayed predicate selects
-different rows than the original. `Any` would preserve the types, but it makes the recorded space
-open-ended (any message at all is well-formed), pushes validation to read time, and costs a type
-URL per argument. A closed `oneof` states the contract in the schema itself.
+**Why a `oneof` and not `structpb.Value` or `google.protobuf.Any`.** `structpb.Value` covers only null, bool, double, string, list and struct: it cannot hold an `int64` above 2⁵³ without silent precision loss, cannot distinguish `[]byte` from a base64 string, and has no `time.Time`. For an audit record those are not cosmetic gaps — they are cases where the replayed predicate selects different rows than the original. `Any` would preserve the types, but it makes the recorded space open-ended (any message at all is well-formed), pushes validation to read time, and costs a type URL per argument. A closed `oneof` states the contract in the schema itself.
 
-**Why a slice becomes a list rather than being flattened.** This follows GORM's own argument
-interpretation: GORM binds one `?` per argument, except that a slice argument is expanded into a
-parenthesized `IN (?, ?, …)` group. Preserving the nesting keeps the recorded argument list aligned
-with the placeholders in the recorded clause, so clause and arguments replay together unchanged.
-Flattening would desynchronize them.
-
-The layer is responsible for reducing every argument it accepts to one of these representations. An
-argument outside the set — a custom `driver.Valuer`, an arbitrary struct, a map — is **rejected when
-the operation is recorded**, with `ErrInvalidArgument`. Recording an argument the layer cannot
-faithfully represent would produce an operation that looks complete and is unreplayable, which is
-strictly worse than refusing it.
+**Why a slice becomes a list rather than being flattened.** This follows GORM's own argument interpretation: GORM binds one `?` per argument, except that a slice argument is expanded into a parenthesized `IN (?, ?, …)` group. Preserving the nesting keeps the recorded argument list aligned with the placeholders in the recorded clause, so clause and arguments replay together unchanged. Flattening would desynchronize them.
+The layer is responsible for reducing every argument it accepts to one of these representations. An argument outside the set — a custom `driver.Valuer`, an arbitrary struct, a map — is **rejected when the operation is recorded**, with `ErrInvalidArgument`. Recording an argument the layer cannot faithfully represent would produce an operation that looks complete and is unreplayable, which is strictly worse than refusing it.
 
 ### 7.5 Chain hashing
 
-Per-entry integrity alone detects edits but not deletion, truncation, or reordering — the threats
-that actually matter for an audit log. Tamper-evidence is therefore a property of the *sequence*:
-each entry commits to its predecessor.
+Per-entry integrity alone detects edits but not deletion, truncation, or reordering — the threats that actually matter for an audit log. Tamper-evidence is therefore a property of the *sequence*: each entry commits to its predecessor.
 
 ```
 genesis(domain)  = H( 0x00 ‖ lp("citius.oplog.genesis.v1") ‖ lp(domain) )
@@ -781,39 +727,22 @@ hash             = H( 0x01
 metadata_hash    = H( 0x03 ‖ Σ over pairs sorted by (key, value) of lp(key) ‖ lp(value) )
 ```
 
-`version` is a `uint32` on the wire and in the database, but is hashed as `be64`. The fixed 64-bit
-width is deliberate: widening the column later is then a schema change that leaves every existing
-hash valid, whereas hashing `be32` would tie the chain function to the current column width
-permanently. The entry `id` is deliberately **not** a hash input — it identifies the row, while
-`(domain, version)` identifies the entry's position, and only position needs to be authenticated.
+`version` is a `uint32` on the wire and in the database, but is hashed as `be64`. The fixed 64-bit width is deliberate: widening the column later is then a schema change that leaves every existing hash valid, whereas hashing `be32` would tie the chain function to the current column width permanently. The entry `id` is deliberately **not** a hash input — it identifies the row, while `(domain, version)` identifies the entry's position, and only position needs to be authenticated.
 
-`lp(x)` is `be32(len(x)) ‖ x` — length-prefixing every variable-length field so no two distinct
-inputs can produce the same byte stream. The leading tag byte gives domain separation between
-genesis, entry, and metadata hashing. `H` is SHA-256; `hash_algorithm` records it in every row so the
-function can be migrated without re-interpreting old entries.
+`lp(x)` is `be32(len(x)) ‖ x` — length-prefixing every variable-length field so no two distinct inputs can produce the same byte stream. The leading tag byte gives domain separation between genesis, entry, and metadata hashing. `H` is SHA-256; `hash_algorithm` records it in every row so the function can be migrated without re-interpreting old entries.
 
-The chain covers the **ciphertext**, not the plaintext: verification, and detection of
-truncation or reordering, therefore require no decryption key (R8). Someone holding only the
-`Reader` can prove the history is intact without being able to read it.
+The chain covers the **ciphertext**, not the plaintext: verification, and detection of truncation or reordering, therefore require no decryption key (R8). Someone holding only the `Reader` can prove the history is intact without being able to read it.
 
 `prev_hash` for `version = 1` is `genesis(domain)`. The domain's ticket row holds the
 `hash` of the newest entry, so verification compares a recomputed chain against a value
 maintained by a *different* row under CAS — an inconsistency between the two is itself evidence.
 
 **What this does and does not give.** Recomputing `from..to` and matching each successor's
-`prev_hash` detects any edit, deletion, or reordering **inside** the verified range, and matching
-the recomputed tail against the ticket head detects a truncated tail. It does **not** stop an
-adversary with write access to both the entries and the ticket row from rewriting a consistent
-alternate history, and it does not by itself detect tampering — it makes tampering *detectable*
-by a monitor that verifies over time. Closing that gap requires periodically signing the head and
-anchoring it outside the trust boundary; that is deliberately out of scope here (§10).
+`prev_hash` detects any edit, deletion, or reordering **inside** the verified range, and matching the recomputed tail against the ticket head detects a truncated tail. It does **not** stop an adversary with write access to both the entries and the ticket row from rewriting a consistent alternate history, and it does not by itself detect tampering — it makes tampering *detectable* by a monitor that verifies over time. Closing that gap requires periodically signing the head and anchoring it outside the trust boundary; that is deliberately out of scope here (§10).
 
 ### 7.6 AEAD wrapping
 
-The payload is protected by **envelope encryption only**. The per-entry MAC of v1 is removed: it
-provided edit detection that the chain now provides at the correct granularity, it added a second
-key-management path, and a MAC proves nothing to a third party who holds the same key. Integrity
-comes from the chain; confidentiality comes from AEAD; the composition is encrypt-then-hash.
+The payload is protected by **envelope encryption only**. The per-entry MAC of v1 is removed: it provided edit detection that the chain now provides at the correct granularity, it added a second key-management path, and a MAC proves nothing to a third party who holds the same key. Integrity comes from the chain; confidentiality comes from AEAD; the composition is encrypt-then-hash.
 
 ```
 payload = Encrypt( plaintext = proto(Operations),
@@ -821,16 +750,9 @@ payload = Encrypt( plaintext = proto(Operations),
                                    ‖ be64(create_time_unix_nano) )
 ```
 
-Binding position into the AAD means a ciphertext lifted from one entry and pasted into another
-fails authenticated decryption, independently of the chain. Decryption failure is `ErrDataLoss`,
-never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event.
+Binding position into the AAD means a ciphertext lifted from one entry and pasted into another fails authenticated decryption, independently of the chain. Decryption failure is `ErrDataLoss`, never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event
 
-The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog
-write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a
-silent plaintext write. `WithOplogKeyID` names the key the wrapper should use and may be
-overridden per operation for rotation windows; `aead_key_id` and `aead_algorithm` are recorded per entry so
-entries written under a retired key remain readable. Key management, rotation schedules, and the
-KMS integration itself are outside the layer.
+The wrapper is supplied at construction by `WithOplogWrapper` and is **required for any oplog write**: `WithOplog` or `Append` without a configured wrapper is `ErrInvalidArgument`, not a silent plaintext write. `WithOplogKeyID` names the key the wrapper should use and may be overridden per operation for rotation windows; `aead_key_id` and `aead_algorithm` are recorded per entry so entries written under a retired key remain readable. Key management, rotation schedules, and the KMS integration itself are outside the layer.
 
 ### 7.7 Write flow and the two styles
 
@@ -854,40 +776,23 @@ err := rw.DoTx(ctx, func(ctx context.Context, r db.Reader, w db.Writer) error {
 }, db.WithBackoff(db.ExpBackoff{Base: 5 * time.Millisecond, Cap: time.Second}))
 ```
 
-This preserves the transaction boundary in the log, which per-mutation entries destroy — the
-`Key` + `KeyVersion` case that motivated the design (see [`README.md`](./README.md)).
+This preserves the transaction boundary in the log, which per-mutation entries destroy — the `Key` + `KeyVersion` case that motivated the design (see [`README.md`](./README.md)).
 
-**Per-mutation (convenience).** `WithOplog()` on a single write makes the layer acquire the
-ticket, build a one-operation entry, append, and redeem — all in the write's transaction. Use it
-only for genuinely single-mutation transactions. `WithOplog` and `WithOperation` on the same call
-are contradictory and yield `ErrInvalidArgument`.
+**Per-mutation (convenience).** `WithOplog()` on a single write makes the layer acquire the ticket, build a one-operation entry, append, and redeem — all in the write's transaction. Use it only for genuinely single-mutation transactions. `WithOplog` and `WithOperation` on the same call are contradictory and yield `ErrInvalidArgument`.
 
 ### 7.8 Verification and replay
 
-Verification is split along the §2.1 line, and the split is deliberate — the fetch is trivial, the
-check is not:
+Verification is split along the §2.1 line, and the split is deliberate — the fetch is trivial, the check is not:
 
 - `oplog.VerifyChain(entries, head)` — **pure**. Recomputes `hash` for each entry, checks
-  that each entry's `prev_hash` equals its predecessor's recomputed hash, checks version
-  contiguity, and checks the last recomputed hash against `head` when the range ends at the domain
-  head. Returns a `ChainResult` reporting the range verified, the recomputed head, and the first
-  divergent version if any; divergence is `ErrDataLoss`. No database, no context, no I/O — this is
-  the function that gets adversarial test vectors.
-- `Oplog.VerifyChain(ctx, r, domain, from, to)` — reads the entry range and the ticket head
-  through the `Reader` and delegates. A verifier therefore needs only read authority, and needs the
-  unwrapping key only if it also wants to *read* operations: the chain covers ciphertext (§7.5), so
-  detecting edits, deletions, reordering and tail truncation requires no decryption.
+  that each entry's `prev_hash` equals its predecessor's recomputed hash, checks version contiguity, and checks the last recomputed hash against `head` when the range ends a the domain head. Returns a `ChainResult` reporting the range verified, the recomputed head, an the first divergent version if any; divergence is `ErrDataLoss`. No database, no context, no I/ — this is the function that gets adversarial test vectors.
+- `Oplog.VerifyChain(ctx, r, domain, from, to)` — reads the entry range and the ticket head through the `Reader` and delegates. A verifier therefore needs only read authority, an needs the unwrapping key only if it also wants to *read* operations: the chain covers ciphertex (§7.5), so detecting edits, deletions, reordering and tail truncation requires no decryption.
 
-Replay is an application concern: the layer exposes `Read` (which unwraps payloads and returns
-ordered operations) and stops there. It provides no apply-to-target machinery, no replication
-transport, and no drain/publish loop.
+Replay is an application concern: the layer exposes `Read` (which unwraps payloads and returns ordered operations) and stops there. It provides no apply-to-target machinery, no replication transport, and no drain/publish loop.
 
 ### 7.9 Non-goals for the audit subsystem
 
-Merkle trees and inclusion/consistency proofs; external anchoring, witness cosigning, or WORM
-export; digital signatures and non-repudiation; forward-secure key ratcheting; log delivery,
-publication, or consumer dedup; retention policy. Each is a real requirement for a hardened audit
-system, and each is deferred deliberately (§10) rather than half-implemented.
+Merkle trees and inclusion/consistency proofs; external anchoring, witness cosigning, or WORM export; digital signatures and non-repudiation; forward-secure key ratcheting; log delivery, publication, or consumer dedup; retention policy. Each is a real requirement for a hardened audit system, and each is deferred deliberately (§10) rather than half-implemented.
 
 ---
 
