@@ -30,20 +30,47 @@ linters:
           list-mode: strict
           files:
             - '**/internal/core/**/*.go'
+            - '**/internal/core/*.go'
             - '!$test'
           allow:
             - $gostd
             - github.com/agile-crypto/citius-server/internal/errors
             - github.com/oklog/ulid/v2
+            # Generated proto types are themselves leaves: core's shared
+            # vocabulary wraps them, and neither they nor the runtime pull in a
+            # domain package.
+            - github.com/agile-crypto/citius-server/gen/go
+            - google.golang.org/protobuf
         # errors/ is the absolute leaf — stdlib + gRPC status codes.
         errors-is-leaf:
           list-mode: strict
           files:
+            - '**/internal/errors/*.go'
             - '**/internal/errors/**/*.go'
             - '!$test'
           allow:
             - $gostd
             - google.golang.org/grpc/codes
+        # oplog/ is the audit leaf: what an entry *is*, never how it is stored.
+        # dbv2 imports oplog, so any import the other way is an import cycle;
+        # a gorm import would put storage concerns back in the leaf. Both are a
+        # single convenience import away, which is why this is enforced and not
+        # merely documented (spec §11, acceptance condition 3).
+        oplog-is-leaf:
+          list-mode: strict
+          files:
+            - '**/internal/oplog/*.go'
+            - '**/internal/oplog/**/*.go'
+            - '!$test'
+          allow:
+            - $gostd
+            - google.golang.org/protobuf
+            - github.com/agile-crypto/citius-server/gen/go
+            - github.com/agile-crypto/citius-server/internal/errors
+            - github.com/agile-crypto/citius-server/internal/wrapping
+            # Leaf timestamp helper; lives under dbv2 by name only and pulls in
+            # neither dbv2 nor gorm.
+            - github.com/agile-crypto/citius-server/internal/dbv2/timestamp
         # ── Sibling bounded-context isolation ─────────────────────
         # Each domain package lists the internal packages it must NOT import.
         policy-no-siblings:
