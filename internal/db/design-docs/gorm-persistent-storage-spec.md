@@ -195,8 +195,8 @@ The corresponding leaf-package surface, which carries all the logic and none of 
 | `MarshalOperations(ops)` / `UnmarshalOperations(payload)`                      | The payload plaintext boundary (§7.4.3)                           |
 | `NewOperation(value, typeName, opType, fieldMasks, nullPaths, opts)`           | Build one recorded mutation (§7.4.2)                              |
 | `NewWhereClause(clause, args...)`, `MarshalArg` / `UnmarshalArg`               | Record a predicate and its bound arguments (§7.4.2)               |
-| `NewEntry(domain, version, prevHash, ops, metadata, createTime)`               | Build an unwrapped, unhashed entry                                |
-| `(*Entry).Encrypt(w wrapping.AEADWrapper, keyID string) error` / `Decrypt(w) error` | AEAD encrypt/decrypt with position bound as AAD (§7.6)             |
+| `NewEntry(domain, version, prevHash, ops, metadata, createTime)`               | Build an unencrypted, unhashed entry; `update_time` is set to `createTime` |
+| `(*Entry).Encrypt(ctx, w wrapping.AEADWrapper, keyName string) error` / `(*Entry).Decrypt(ctx, w) error` | AEAD encrypt/decrypt with position bound as AAD (§7.6)            |
 | `Genesis(ctx, h, domain)`, `(*Entry).ComputeHash(ctx, h)`, `MetadataHash(ctx, h, md)` — each returning `*wrapping.HashBlob` | The chain functions of §7.5, over an injected `Hasher` (§7.10) |
 | `VerifyChain(ctx, h, entries []*Entry, head *wrapping.HashBlob) (*ChainResult, error)` | Verification: contiguity, successor links, tail against head |
 
@@ -567,7 +567,7 @@ oplog_entries
   domain             text        not null      -- unique(domain, version)
   version            int         not null      -- ticket-allocated; unique(domain, version)
   create_time        timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
-  update_time        timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
+  update_time        timestamptz not null      -- equals create_time at creation; NOT db-defaulted
   prev_hash          bytea       not null      -- hash of version-1, or genesis
   hash               bytea       not null      -- see §7.5
   hash_algorithm     text        not null      -- e.g. "SHA-256"
@@ -816,6 +816,70 @@ Verification is split along the §2.1 line, and the split is deliberate — the 
   no `Reader`, so a stub `Hasher` is all its adversarial test vectors require.
 - `Oplog.VerifyChain(ctx, r, domain, from, to)` — reads the entry range and the ticket head through the `Reader` and delegates. A verifier therefore needs only read authority, an needs the unwrapping key only if it also wants to *read* operations: the chain covers ciphertex (§7.5), so detecting edits, deletions, reordering and tail truncation requires no decryption.
 
+#### `ChainResult`
+
+```go
+// ChainResult reports what a chain verification actually covered and what it
+// found. It is returned on success and on divergence alike.
+type ChainResult struct {
+    // Domain the range belongs to.
+    Domain string
+
+    // From, To are the version bounds actually verified, which may be narrower
+    // than requested when the range ends early.
+    From, To uint32
+
+    // Verified is the number of entries checked.
+    Verified int
+
+    // Head is the recomputed hash of the last entry in the range.
+    Head *wrapping.HashBlob
+
+    // HeadMatched reports whether Head equalled the domain's ticket head. False
+    // when the range does not end at the domain head — check EndsAtHead before
+    // reading anything into it.
+    HeadMatched bool
+
+    // EndsAtHead reports whether To was the domain's current version, i.e.
+    // whether a tail-truncation check was possible at all.
+    EndsAtHead bool
+
+    // DivergedAt is the version of the first entry that failed, and Divergence
+    // says how. Zero and DivergenceNone when the range verified cleanly.
+    DivergedAt uint32
+    Divergence DivergenceKind
+}
+
+type DivergenceKind int
+
+const (
+    DivergenceNone DivergenceKind = iota
+    DivergenceHashMismatch  // recomputed hash ≠ stored hash: the entry was edited
+    DivergenceBrokenLink    // prev_hash ≠ predecessor's hash: an entry was replaced
+    DivergenceVersionGap    // non-contiguous versions: an entry was deleted
+    DivergenceHeadMismatch  // tail ≠ ticket head: the chain was truncated
+)
+```
+
+Three properties of this shape are load-bearing.
+
+**The result is returned alongside the error, not instead of it.** Divergence is `ErrDataLoss`, but
+an operator's next question is always *where, and how*, and re-running verification over a large
+range to find out is wasted work.
+
+**`DivergenceKind` distinguishes the four tamper signatures the chain can actually tell apart** —
+edit, replacement, deletion, truncation. Each points at a different response, so collapsing them
+into a boolean would discard the most useful thing verification learns.
+
+**`EndsAtHead` exists so `HeadMatched` cannot be misread.** Verifying a mid-range window cannot
+check the tail at all; without the flag, `HeadMatched: false` would read as tampering where it means
+"not applicable".
+
+**Verification stops at the first divergence.** That is what an alert needs, and it keeps the result
+a single point rather than a set. Collecting every divergence in the range is a straightforward
+future improvement — `Divergence` becomes a slice and the loop stops short-circuiting — and a caller
+that wants more today can re-verify the suffix after the reported version.
+
 Replay is an application concern: the layer exposes `Read` (which unwraps payloads and returns ordered operations) and stops there. It provides no apply-to-target machinery, no replication transport, and no drain/publish loop.
 
 ### 7.9 Non-goals for the audit subsystem
@@ -838,7 +902,20 @@ constant compiled into the layer that happens to be writing entries this year.
 Encrypt(ctx, keyName string, plaintext, aad []byte) (*CiphertextBlob, error)
 Decrypt(ctx, blob *CiphertextBlob, aad []byte) ([]byte, error)
 ```
-`CiphertextBlob` carries the ciphertext plus everything needed to open it again: `KeyName`, `KeyVersion`, `AlgorithmName`, and the provider-specific `ProviderOutput`. **The entry row is that blob, persisted** — `aead_ciphertext`, `aead_key_name`, `aead_key_version`, and `aead_metadata` (the encoded `ProviderOutput`) map one-to-one onto its fields, and the audit path does nothing more than take the blob apart on write and reassemble it on read. No field is stored twice, and no field of the blob is discarded.
+`CiphertextBlob` carries the ciphertext plus everything needed to open it again: `KeyName`,
+`KeyVersion`, and the provider-specific `ProviderOutput`. **The entry row is that blob, persisted** —
+`aead_ciphertext`, `aead_key_name`, `aead_key_version`, and `aead_metadata` (the encoded
+`ProviderOutput`) map one-to-one onto its fields, and the audit path does nothing more than take the
+blob apart on write and reassemble it on read. No field is stored twice, and no field of the blob is
+discarded.
+
+Neither the algorithm nor the provider appears in the blob or on the row, because **a key version
+determines both**. Storing either would be storing derived data in a hashed, append-only row, where
+it can drift from the key registry with nothing to detect the drift. The operational question this
+seems to cost — *which entries are protected by an algorithm that has just been banned or broken?* —
+is answered in two indexed steps by a background process: find the key versions bound to that
+algorithm or provider, then find the entries carrying those versions. Entries so identified must be
+re-wrapped, which forces the chain to be recomputed from the earliest of them (§7.5).
 
 Rotation therefore needs no special handling: `Decrypt` reads the key name and version *from the
 blob*, so an entry written under a retired key version stays readable while new entries use the

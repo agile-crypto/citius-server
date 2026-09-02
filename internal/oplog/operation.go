@@ -212,6 +212,12 @@ func NewWhereClause(ctx context.Context, clause string, args ...any) (*store.Whe
 //
 // Available options:
 //   - None.
+//
+// The switch is intentionally exhaustive, and handle all types in the recorded
+// value space. It should not be linted against cyclomatic complexity.
+// If a new type is added to that space, it must be handled here.
+//
+//nolint:cyclop
 func MarshalArg(ctx context.Context, arg any) (*store.QueryArg, error) {
 	const op = "oplog.MarshalArg"
 

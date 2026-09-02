@@ -70,14 +70,11 @@ message OplogEntry {
     // Version of the AEAD key used to encrypt the payload
     // @gotags: gorm:"not_null"
     uint32 aead_key_version = 12;
-    // ID of the AEAD algorithm used to encrypt the payload
-    // @gotags: gorm:"not_null"
-    string aead_algorithm = 13;
     // Metadata associated with the AEAD ciphertext (eg. provider output)
-    bytes aead_metadata = 14;
+    bytes aead_metadata = 13;
     // Metadata associated with the oplog entry (key-value pairs for additional information)
     // @gotags: gorm:"foreignKey:OplogEntryID;constraint:OnDelete:CASCADE"
-    repeated Metadata metadata = 15;
+    repeated Metadata metadata = 14;
 }
 
 // Metadata represents additional information associated with an OplogEntry.
