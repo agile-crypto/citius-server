@@ -18,6 +18,7 @@ const (
 	PermKeysCreate       = "citius:keys:create"
 	PermKeysRotate       = "citius:keys:rotate"
 	PermKeysUpdatePolicy = "citius:keys:update-policy"
+	PermKeysUpdateState  = "citius:keys:update-state"
 	PermKeysRead         = "citius:keys:read"
 
 	PermCryptoEncrypt = "citius:crypto:encrypt"
@@ -39,7 +40,7 @@ const (
 // no duplicates. Useful for tests and for the svc-admin grant list.
 func AllPermissions() []string {
 	return []string{
-		PermKeysCreate, PermKeysRotate, PermKeysUpdatePolicy, PermKeysRead,
+		PermKeysCreate, PermKeysRotate, PermKeysUpdatePolicy, PermKeysUpdateState, PermKeysRead,
 		PermCryptoEncrypt, PermCryptoDecrypt, PermCryptoSign, PermCryptoVerify, PermCryptoMisc,
 		PermPolicyRead, PermPolicyWrite,
 		PermDiscoveryRead,

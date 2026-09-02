@@ -57,6 +57,7 @@ func policyRegistry() map[string][]PolicyFunc {
 	keysCreate := []PolicyFunc{requirePerm(PermKeysCreate)}
 	keysRotate := []PolicyFunc{requirePerm(PermKeysRotate)}
 	keysUpdatePolicy := []PolicyFunc{requirePerm(PermKeysUpdatePolicy)}
+	keysUpdateState := []PolicyFunc{requirePerm(PermKeysUpdateState)}
 	keysRead := []PolicyFunc{requirePerm(PermKeysRead)}
 
 	cryptoEncrypt := []PolicyFunc{requirePerm(PermCryptoEncrypt)}
@@ -82,6 +83,7 @@ func policyRegistry() map[string][]PolicyFunc {
 		MethodTransformKey:         keysRotate,
 		MethodMigrateKey:           keysRotate,
 		MethodUpdateKeyPolicy:      keysUpdatePolicy,
+		MethodUpdateKeyState:       keysUpdateState,
 		MethodReadKey:              keysRead,
 		MethodListKeys:             keysRead,
 		MethodValidateKeyOperation: keysRead,
@@ -159,7 +161,14 @@ func policyRegistry() map[string][]PolicyFunc {
 		MethodGenerateRandom:      cryptoMisc,
 		MethodSeedRandom:          cryptoMisc,
 		MethodGenerateMAC:         cryptoMisc,
+		MethodGenerateMACInit:     cryptoMisc,
+		MethodGenerateMACUpdate:   cryptoMisc,
+		MethodGenerateMACFinal:    cryptoMisc,
 		MethodVerifyMAC:           cryptoMisc,
+		MethodVerifyMACInit:       cryptoMisc,
+		MethodVerifyMACUpdate:     cryptoMisc,
+		MethodVerifyMACFinal:      cryptoMisc,
+		MethodCancelOperation:     cryptoMisc,
 
 		// KeyEstablishmentService — wrap / unwrap / derive etc.
 		MethodWrapKey:        cryptoMisc,

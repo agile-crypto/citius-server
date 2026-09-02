@@ -24,6 +24,7 @@ const (
 	permKeysRotate       = "citius:keys:rotate"
 	permKeysUpdatePolicy = "citius:keys:update-policy"
 	permKeysRead         = "citius:keys:read"
+	permKeysUpdateState  = "citius:keys:update-state"
 
 	permCryptoEncrypt = "citius:crypto:encrypt"
 	permCryptoDecrypt = "citius:crypto:decrypt"
@@ -65,6 +66,7 @@ func citiusOperations() []admin.Operation {
 		op(crypto, "TransformKey", permKeysRotate, "Transform key"),
 		op(crypto, "MigrateKey", permKeysRotate, "Migrate key to new provider"),
 		op(crypto, "UpdateKeyPolicy", permKeysUpdatePolicy, "Rebind key to a different crypto policy"),
+		op(crypto, "UpdateKeyState", permKeysUpdateState, "Update key state"),
 		op(crypto, "ReadKey", permKeysRead, "Read key metadata"),
 		op(crypto, "ListKeys", permKeysRead, "List keys"),
 		op(crypto, "ValidateKeyOperation", permKeysRead, "Validate key operation"),
@@ -148,7 +150,15 @@ func citiusOperations() []admin.Operation {
 		op(crypto, "GenerateRandom", permCryptoMisc, "Generate random"),
 		op(crypto, "SeedRandom", permCryptoMisc, "Seed random"),
 		op(crypto, "GenerateMAC", permCryptoMisc, "Generate MAC"),
+		op(crypto, "GenerateMACInit", permCryptoMisc, "Generate MAC (init)"),
+		op(crypto, "GenerateMACUpdate", permCryptoMisc, "Generate MAC (update)"),
+		op(crypto, "GenerateMACFinal", permCryptoMisc, "Generate MAC (final)"),
 		op(crypto, "VerifyMAC", permCryptoMisc, "Verify MAC"),
+		op(crypto, "VerifyMACInit", permCryptoMisc, "Verify MAC (init)"),
+		op(crypto, "VerifyMACUpdate", permCryptoMisc, "Verify MAC (update)"),
+		op(crypto, "VerifyMACFinal", permCryptoMisc, "Verify MAC (final)"),
+		// Other streaming crypto operations
+		op(crypto, "CancelOperation", permCryptoMisc, "Cancel streaming operation"),
 
 		// ---- AlgorithmDiscoveryService -----------------------------------
 		op(discovery, "ListTemplates", permDiscoveryRead, "List algorithm templates"),
@@ -171,7 +181,7 @@ func citiusOperations() []admin.Operation {
 // deduplicated. It is the grant list for the svc-admin seed user.
 func allCitiusPermissions() []string {
 	return []string{
-		permKeysCreate, permKeysRotate, permKeysUpdatePolicy, permKeysRead,
+		permKeysCreate, permKeysRotate, permKeysUpdatePolicy, permKeysUpdateState, permKeysRead,
 		permCryptoEncrypt, permCryptoDecrypt, permCryptoSign, permCryptoVerify, permCryptoMisc,
 		permPolicyRead, permPolicyWrite,
 		permDiscoveryRead,

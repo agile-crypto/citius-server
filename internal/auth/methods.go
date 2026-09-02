@@ -21,6 +21,7 @@ const (
 	MethodTransformKey         = methodPrefix + "KeyManagementService/TransformKey"
 	MethodMigrateKey           = methodPrefix + "KeyManagementService/MigrateKey"
 	MethodUpdateKeyPolicy      = methodPrefix + "KeyManagementService/UpdateKeyPolicy"
+	MethodUpdateKeyState       = methodPrefix + "KeyManagementService/UpdateKeyState"
 	MethodReadKey              = methodPrefix + "KeyManagementService/ReadKey"
 	MethodListKeys             = methodPrefix + "KeyManagementService/ListKeys"
 	MethodValidateKeyOperation = methodPrefix + "KeyManagementService/ValidateKeyOperation"
@@ -98,6 +99,13 @@ const (
 	MethodDigestFinal  = methodPrefix + "StreamingCryptoService/DigestFinal"
 	MethodDigestKey    = methodPrefix + "StreamingCryptoService/DigestKey"
 
+	MethodGenerateMACInit   = methodPrefix + "StreamingCryptoService/GenerateMACInit"
+	MethodGenerateMACUpdate = methodPrefix + "StreamingCryptoService/GenerateMACUpdate"
+	MethodGenerateMACFinal  = methodPrefix + "StreamingCryptoService/GenerateMACFinal"
+	MethodVerifyMACInit     = methodPrefix + "StreamingCryptoService/VerifyMACInit"
+	MethodVerifyMACUpdate   = methodPrefix + "StreamingCryptoService/VerifyMACUpdate"
+	MethodVerifyMACFinal    = methodPrefix + "StreamingCryptoService/VerifyMACFinal"
+
 	MethodXofInit             = methodPrefix + "StreamingCryptoService/XofInit"
 	MethodXofUpdate           = methodPrefix + "StreamingCryptoService/XofUpdate"
 	MethodXofFinal            = methodPrefix + "StreamingCryptoService/XofFinal"
@@ -105,6 +113,9 @@ const (
 	MethodDecryptDigestUpdate = methodPrefix + "StreamingCryptoService/DecryptDigestUpdate"
 	MethodSignEncryptUpdate   = methodPrefix + "StreamingCryptoService/SignEncryptUpdate"
 	MethodDecryptVerifyUpdate = methodPrefix + "StreamingCryptoService/DecryptVerifyUpdate"
+
+	// Cancel operation
+	MethodCancelOperation = methodPrefix + "StreamingCryptoService/CancelOperation"
 )
 
 // KeyEstablishmentService
