@@ -30,7 +30,7 @@ func (ts *Timestamp) Scan(value any) error {
 			ts.Timestamp = timestamppb.New(PositiveInfinityTS)
 		}
 	default:
-		return errors.New("Not a protobuf Timestamp")
+		return errors.New("not a protobuf Timestamp")
 	}
 	return nil
 }

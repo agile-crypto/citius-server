@@ -67,7 +67,7 @@ func nowTimestamp() *timestamp.Timestamp {
 // struct rather than a proto because the point is the column name, not the
 // encoding.
 type versionedItem struct {
-	PublicId   string `gorm:"primaryKey;not null"`
+	PublicID   string `gorm:"primaryKey;not null"`
 	Name       string
 	RowVersion uint32
 	CreateTime time.Time
@@ -84,7 +84,7 @@ func setupVersionedItems(t *testing.T, g *gorm.DB, name string, version uint32) 
 
 	require.NoError(t, g.AutoMigrate(&versionedItem{}))
 	item := &versionedItem{
-		PublicId:   core.NewID("itm_"),
+		PublicID:   core.NewID("itm_"),
 		Name:       name,
 		RowVersion: version,
 		CreateTime: time.Now().UTC(),
@@ -104,13 +104,13 @@ const shadowTableName = "users_shadow"
 // carries relation fields (Role, Metadata) that GORM's migrator cannot reorder
 // when the table name is overridden.
 type ShadowUser struct {
-	PublicId   string `gorm:"primaryKey;not null"`
+	PublicID   string `gorm:"primaryKey;not null"`
 	Name       string `gorm:"not null"`
 	Email      string `gorm:"not null"`
 	Version    uint32 `gorm:"not null"`
 	CreateTime *timestamp.Timestamp
 	UpdateTime *timestamp.Timestamp
-	RoleId     string `gorm:"not null"`
+	RoleID     string `gorm:"not null"`
 	Active     bool   `gorm:"not null"`
 }
 
@@ -626,13 +626,13 @@ func TestLookupByID_WithTableName(t *testing.T) {
 
 	shadow := newUser("Shadow", "admin")
 	require.NoError(t, g.Create(&ShadowUser{
-		PublicId:   shadow.PublicId,
+		PublicID:   shadow.PublicId,
 		Name:       shadow.Name,
 		Email:      shadow.Email,
 		Version:    shadow.Version,
 		CreateTime: nowTimestamp(),
 		UpdateTime: nowTimestamp(),
-		RoleId:     shadow.RoleId,
+		RoleID:     shadow.RoleId,
 		Active:     true,
 	}).Error)
 
@@ -1009,7 +1009,7 @@ func TestUpdate_WithNullPaths_SetsNull(t *testing.T) {
 
 	require.NoError(t, db.Update(ctx, item, WithNullPaths("name")))
 
-	require.True(t, itemNameIsNull(t, g, item.PublicId), "the named column must be NULL")
+	require.True(t, itemNameIsNull(t, g, item.PublicID), "the named column must be NULL")
 }
 
 // 12.2.6 — disjoint field masks and null paths both apply in one statement.
@@ -1023,9 +1023,9 @@ func TestUpdate_WithFieldMasksAndNullPaths_Disjoint(t *testing.T) {
 		WithFieldMasks("row_version"),
 		WithNullPaths("name")))
 
-	row := requireItemRow(t, g, item.PublicId)
+	row := requireItemRow(t, g, item.PublicID)
 	require.Equal(t, uint32(42), row.RowVersion, "the masked column must be written")
-	require.True(t, itemNameIsNull(t, g, item.PublicId), "the null path must be applied")
+	require.True(t, itemNameIsNull(t, g, item.PublicID), "the null path must be applied")
 }
 
 // 12.2.7 — a matching current version updates the row and increments the version
@@ -1103,7 +1103,7 @@ func TestUpdate_WithVersionColumn_Custom(t *testing.T) {
 			WithVersion(&observed),
 			WithVersionColumn("row_version")))
 
-		row := requireItemRow(t, g, item.PublicId)
+		row := requireItemRow(t, g, item.PublicID)
 		require.Equal(t, "after", row.Name)
 		require.Equal(t, uint32(4), row.RowVersion)
 	})
@@ -1119,7 +1119,7 @@ func TestUpdate_WithVersionColumn_Custom(t *testing.T) {
 
 		require.Error(t, err)
 		require.True(t, errors.IsStaleVersion(err), "want stale version, got %v", err)
-		require.Equal(t, "after", requireItemRow(t, g, item.PublicId).Name)
+		require.Equal(t, "after", requireItemRow(t, g, item.PublicID).Name)
 	})
 }
 
@@ -1323,13 +1323,13 @@ func TestDelete_WithVersionColumn_Custom(t *testing.T) {
 	err := db.Delete(ctx, item, WithVersion(&stale), WithVersionColumn("row_version"))
 	require.Error(t, err)
 	require.True(t, errors.IsStaleVersion(err), "want stale version, got %v", err)
-	require.NotNil(t, requireItemRow(t, g, item.PublicId), "the row must survive a stale guard")
+	require.NotNil(t, requireItemRow(t, g, item.PublicID), "the row must survive a stale guard")
 
 	matching := uint32(3)
 	require.NoError(t, db.Delete(ctx, item, WithVersion(&matching), WithVersionColumn("row_version")))
 
 	var count int64
-	require.NoError(t, g.Model(&versionedItem{}).Where("public_id = ?", item.PublicId).Count(&count).Error)
+	require.NoError(t, g.Model(&versionedItem{}).Where("public_id = ?", item.PublicID).Count(&count).Error)
 	require.Zero(t, count)
 }
 
@@ -3190,8 +3190,8 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 	fail.Store(true)
 	u := newUser("Alice", "admin")
 	err = db.DoTx(ctx, func(ctx context.Context, _ Reader, w Writer) error {
-		if err := w.Create(ctx, u); err != nil {
-			return err
+		if err0 := w.Create(ctx, u); err0 != nil {
+			return err0
 		}
 		return errors.Wrap(ctx, "dbv2.test", refused,
 			errors.WithCode(errors.CodeInvalidArgument))

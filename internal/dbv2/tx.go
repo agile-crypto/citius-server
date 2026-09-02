@@ -93,6 +93,9 @@ func (e ExpBackoff) Next(attempt int) time.Duration {
 	// Full jitter: the whole window, not a band around the ceiling. Returning the
 	// ceiling itself would keep concurrent retriers in lockstep, which is the one
 	// failure this type exists to prevent.
+	// Note: G404 linting is disabled here because the layer does not use the random number for security,
+	// only for desynchronization. The Go standard library's rand package is sufficient for that purpose.
+	//nolint:gosec
 	return time.Duration(rand.Int64N(int64(ceiling)))
 }
 

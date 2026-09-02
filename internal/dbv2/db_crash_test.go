@@ -33,5 +33,5 @@ func TestNameGORMDialector(t *testing.T) {
 	})
 	gormDb, err := gorm.Open(dialector, &gorm.Config{})
 	require.NoError(t, err)
-	t.Log(gormDb.Dialector.Name())
+	t.Log(gormDb.Name())
 }

@@ -323,9 +323,9 @@ func newUser(name string, role string, roles ...*Role) *User {
 				ok = true
 				break
 			}
-			if !ok {
-				panic("newUser: unknown role " + role)
-			}
+		}
+		if !ok {
+			panic("newUser: unknown role " + role)
 		}
 	}
 	return &User{
@@ -592,22 +592,13 @@ type failRollbackConn struct {
 	fail *atomic.Bool
 }
 
-// Begin wraps the transaction the base connection begins.
-func (c failRollbackConn) Begin() (driver.Tx, error) {
-	tx, err := c.Conn.Begin()
-	if err != nil {
-		return nil, err
-	}
-	return failRollbackTx{Tx: tx, fail: c.fail}, nil
-}
-
 // BeginTx forwards the isolation level and read-only flag when the base
 // connection supports them, so the wrapper does not quietly downgrade a
 // transaction the layer asked for.
 func (c failRollbackConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	beginner, ok := c.Conn.(driver.ConnBeginTx)
 	if !ok {
-		return c.Begin()
+		return nil, fmt.Errorf("driver does not implement the interface ConnBeginTx: update the driver")
 	}
 	tx, err := beginner.BeginTx(ctx, opts)
 	if err != nil {

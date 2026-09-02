@@ -35,7 +35,7 @@ func codeOf(t *testing.T, err error) errors.Code {
 
 var dbNames []DBName = func() []DBName {
 	res := make([]DBName, 0, len(DBNameStrings)-1) // -1 to skip DBNameUnknown
-	for dbName, _ := range DBNameStrings {
+	for dbName := range DBNameStrings {
 		if dbName == DBNameUnknown {
 			continue
 		}

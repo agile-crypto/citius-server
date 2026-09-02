@@ -32,6 +32,8 @@ var gormDBType = reflect.TypeOf((*gorm.DB)(nil))
 // mentionsGORM reports whether t is, or structurally contains, *gorm.DB. The walk
 // is recursive because a leak can hide inside a slice, a map value or a callback
 // parameter as easily as in a top-level argument.
+//
+//nolint:gocognit
 func mentionsGORM(t reflect.Type, seen map[reflect.Type]bool) bool {
 	if t == nil || seen[t] {
 		return false
@@ -43,7 +45,7 @@ func mentionsGORM(t reflect.Type, seen map[reflect.Type]bool) bool {
 	}
 
 	switch t.Kind() {
-	case reflect.Ptr, reflect.Slice, reflect.Array, reflect.Chan:
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Chan:
 		return mentionsGORM(t.Elem(), seen)
 	case reflect.Map:
 		return mentionsGORM(t.Key(), seen) || mentionsGORM(t.Elem(), seen)
@@ -64,6 +66,8 @@ func mentionsGORM(t reflect.Type, seen map[reflect.Type]bool) bool {
 				return true
 			}
 		}
+	default:
+		return false
 	}
 	return false
 }

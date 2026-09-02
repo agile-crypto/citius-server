@@ -77,6 +77,7 @@ func TestGetOpts_IndependentInvocations(t *testing.T) {
 		"resolved option sets must not share slice backing")
 
 	a.withOplogMetadata = map[string]string{"k": "v"}
+	require.Contains(t, a.withOplogMetadata, "k")
 	require.Nil(t, b.withOplogMetadata)
 }
 

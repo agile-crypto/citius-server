@@ -381,7 +381,7 @@ func (db *DB) checkLockingSupport(ctx context.Context, op errors.Op, opts option
 		return nil
 	default:
 		return errors.New(ctx, op, errors.CodeNotImplemented,
-			"row locking is not supported by dialect %q", db.underlying.Dialector.Name())
+			"row locking is not supported by dialect %q", db.underlying.Name())
 	}
 }
 
@@ -765,6 +765,21 @@ func (db *DB) schemaOf(value any) (*schema.Schema, error) {
 // and session options of §8.2 and §8.3 already applied.
 type writeStmt func(ctx context.Context, x *DB, tx *gorm.DB) (int64, error)
 
+// applyVetForWrite runs the model's own validator, then the WithVetForWrite hook if any, returning the first error it finds.
+func applyVetForWrite(ctx context.Context, op errors.Op, opts options, value any, writeOp core.WriteOp) error {
+	if v, ok := value.(core.VetForWriter); ok {
+		if err := v.VetForWrite(ctx, writeOp); err != nil {
+			return errors.Wrap(ctx, op, err)
+		}
+	}
+	if opts.withVetForWrite != nil {
+		if err := opts.withVetForWrite(ctx, writeOp, value); err != nil {
+			return errors.Wrap(ctx, op, err)
+		}
+	}
+	return nil
+}
+
 // writePipeline executes the write pipeline described in runWrite.
 // It corresponds to the body of the execution described in §5.
 func writePipeline(
@@ -790,15 +805,8 @@ func writePipeline(
 	// 3 — validation. The model's own validator is the unbypassable baseline;
 	// WithVetForWrite is additive and runs after it.
 	if !opts.withSkipVetForWrite {
-		if v, ok := value.(core.VetForWriter); ok {
-			if err := v.VetForWrite(ctx, writeOp); err != nil {
-				return errors.Wrap(ctx, op, err)
-			}
-		}
-		if opts.withVetForWrite != nil {
-			if err := opts.withVetForWrite(ctx, writeOp, value); err != nil {
-				return errors.Wrap(ctx, op, err)
-			}
+		if err := applyVetForWrite(ctx, op, opts, value, writeOp); err != nil {
+			return err
 		}
 	}
 

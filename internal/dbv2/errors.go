@@ -157,6 +157,9 @@ func classifyDriverError(dbName DBName, err error) errors.Code {
 				return code
 			}
 		}
+	default:
+		// No dialect, no vocabulary to read. Fall through to the last-resort
+		// message classifier.
 	}
 
 	// Connection and context lifecycle. A cancelled or expired context must
