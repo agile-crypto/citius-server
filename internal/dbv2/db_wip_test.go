@@ -204,6 +204,9 @@ func Test_TX_Default_UpdateTime_Postgres(t *testing.T) {
 }
 
 func openPostgresDB(t *testing.T, dsn string) (*DB, *gorm.DB) {
+	if !postgresEnabled() {
+		t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
+	}
 	ctx := context.Background()
 	db, err := Open(ctx, DBNamePostgres, dsn)
 	require.NoError(t, err)
@@ -223,6 +226,9 @@ func cleanupPostgresDB(t *testing.T, db *DB) {
 }
 
 func Test_Open_Postgres(t *testing.T) {
+	if !postgresEnabled() {
+		t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
+	}
 	ctx := context.Background()
 	url := "postgres://citius:citius@localhost:5433/citius_test?sslmode=disable"
 	dialector := postgres.New(postgres.Config{
