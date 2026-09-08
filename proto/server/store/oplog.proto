@@ -39,10 +39,22 @@ message OplogEntry {
     // Prefixed public ULID ("opl_…")
     // @gotags: gorm:"primary_key"
     string public_id = 1 [(buf.validate.field).string = {prefix: "opl_", min_len: 5}];
+    // Creation time, as Unix nanoseconds UTC.
+    //
+    // Stored as an integer, not a timestamp, because it is a cryptographic input:
+    // it is bound into the AEAD's AAD and into the chain hash as be64, so the
+    // value encrypted with, the value hashed, and the value persisted must be the
+    // same value. A timestamp column would delegate that to the dialect —
+    // PostgreSQL keeps microseconds, MySQL DATETIME seconds, SQLite full
+    // nanoseconds — so an entry written on one driver would fail to verify on
+    // another. Conversion to and from time.Time is the application layer's, and
+    // only the application layer's.
     // @gotags: gorm:"not_null"
-    caas.timestamp.v1.Timestamp create_time = 2;
+    int64 create_time_ns = 2;
+    // Last modification time, as Unix nanoseconds UTC. Equal to create_time_ns on
+    // a freshly built entry; see create_time_ns for why it is an integer.
     // @gotags: gorm:"not_null"
-    caas.timestamp.v1.Timestamp update_time = 3;
+    int64 update_time_ns = 3;
     // Version number for oplog ordering per domain
     // @gotags: gorm:"not_null;uniqueIndex:oplog_version_domain_idx"
     uint32 version = 4;

@@ -36,9 +36,9 @@ const EntryIDPrefix = "opl_"
 //
 // The layer offers no method that updates or deletes an entry, and the
 // operations are sealed once the entry is built — there is no method to add one.
-// `update_time` exists for the chunked-chain designs described in §7.5, where a
-// bounded re-wrap rewrites a segment between two anchored heads; it equals
-// `create_time` on a freshly built entry.
+// `update_time_ns` exists for the chunked-chain designs described in §7.5,
+// where a bounded re-wrap rewrites a segment between two anchored heads; it
+// equals `create_time_ns` on a freshly built entry.
 type Entry struct {
 	*store.OplogEntry
 }
@@ -69,8 +69,16 @@ func (m *Metadata) TableName() string {
 //
 // createTime is supplied by the caller from Writer.Now(ctx) rather than read
 // from the clock here: every row of one unit of work must carry the same
-// timestamp, and create_time is a hash input, so the value written and the value
-// hashed must be the same value. `update_time` is set equal to it.
+// timestamp, and it is a hash input, so the value written and the value hashed
+// must be the same value. It is stored as `create_time_ns`, Unix nanoseconds,
+// and `update_time_ns` is set equal to it.
+//
+// This function is the boundary where a time.Time becomes an integer, and the
+// entry holds nothing but the integer from here on. That is deliberate: the
+// value is bound into the AEAD's AAD and into the chain hash as be64, so it must
+// survive storage bit for bit, and a timestamp column would delegate its
+// precision to the dialect (PostgreSQL microseconds, MySQL seconds, SQLite
+// nanoseconds). Conversion back to a time.Time is the application layer's.
 //
 // The public id is generated here, as a ULID prefixed with [EntryIDPrefix]. It
 // is deliberately not a hash input: it identifies the row, while

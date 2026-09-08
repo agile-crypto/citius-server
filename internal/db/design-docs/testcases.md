@@ -720,6 +720,22 @@ while looking intact.
 | 17.4.8 | `TestUnmarshalOperations_EmptyPayload` | Both a nil and a zero-length payload decode to an empty, non-nil slice without error — the inverse of 17.4.5, and the shape a legitimately empty entry produces. | P3 [IMPLEMENTED] |
 | 17.4.9 | `TestMarshalOperations_DecodedValueRoundTrips` | The `Value` bytes of a decoded operation still unmarshal to the original model message. Guards the nesting: the operation's own payload is opaque bytes to this boundary and must pass through untouched. | P3 [IMPLEMENTED] |
 
+### 17.5 Entry timestamp round trip **[PG]**
+
+The one database-dependent case in this section, and it is here deliberately: it
+guards a decision taken in phase 3a (§7.4 — hashed timestamps are stored as
+`bigint` Unix nanoseconds, not `timestamptz`) that only a real driver can
+falsify. It runs once entry persistence exists, in phase 3b.
+
+It must be **[PG]**. SQLite round-trips full nanoseconds, so a regression that
+reintroduces a timestamp column for a hashed value passes on SQLite and fails
+only in production — which is precisely the failure this test exists to catch.
+
+| # | Test | What it asserts | Phase |
+|---|---|---|:--:|
+| 17.5.1 | `TestEntry_TimestampRoundTrip_ExactNanos` **[PG]** | An entry built with a `create_time` carrying non-zero nanoseconds below the microsecond (e.g. `…123456789`) is written and read back with `CreateTimeNs` **bit-identical**, and `UpdateTimeNs` equal to it. Fails the moment either column becomes a `timestamptz`, which would truncate to microseconds. | P3b |
+| 17.5.2 | `TestEntry_TimestampRoundTrip_HashAndAADSurvive` **[PG]** | After that round trip, the stored entry's recomputed hash matches its stored `hash`, and `Decrypt` succeeds. This is the consequence that matters: a truncated timestamp breaks the chain *and* the AAD, so the entry would be both unverifiable and undecryptable. | P3b |
+
 ---
 
 ## 18. Coverage matrix
@@ -748,6 +764,7 @@ Every declared element of phase 0 maps to at least one test.
 | `oplog.NewWhereClause` | 17.2 |
 | `oplog.MarshalArg`, `UnmarshalArg` | 17.1 |
 | `oplog.MarshalOperations`, `UnmarshalOperations` | 17.4 |
+| `create_time_ns` / `update_time_ns` storage exactness | 17.5 [PG] |
 
 ### Phase 0 acceptance suite
 

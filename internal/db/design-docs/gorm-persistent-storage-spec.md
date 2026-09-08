@@ -566,8 +566,8 @@ oplog_entries
   public_id          text        primary key   -- prefixed ULID, "opl_…"
   domain             text        not null      -- unique(domain, version)
   version            int         not null      -- ticket-allocated; unique(domain, version)
-  create_time        timestamptz not null      -- from Writer.Now(ctx); NOT db-defaulted
-  update_time        timestamptz not null      -- equals create_time at creation; NOT db-defaulted
+  create_time_ns     bigint      not null      -- Unix ns UTC; from Writer.Now(ctx), NOT db-defaulted
+  update_time_ns     bigint      not null      -- Unix ns UTC; equals create_time_ns at creation
   prev_hash          bytea       not null      -- hash of version-1, or genesis
   hash               bytea       not null      -- see §7.5
   hash_algorithm     text        not null      -- e.g. "SHA-256"
@@ -589,10 +589,12 @@ oplog_metadata
 The unique constraint is on the **pair** `(oplog_entry_id, key)`, not on `oplog_entry_id` alone:
 an entry carries one value per key and as many keys as the caller attaches. 
 
-`create_time` is supplied by the layer from `Writer.Now(ctx)` and is a hash input. It does not define oplog ordering: **ordering is by
+`create_time_ns` is supplied by the layer from `Writer.Now(ctx)` and is a hash input. It does not define oplog ordering: **ordering is by
 `version` alone.**
 
-Entries and their metadata are **append-only**. The `update_time` exists if needed in future use-cases, however, the layer currently offers no method to update or delete an entry. Update/Deletion of entries may happen if oplog entries are re-encrypted (eg. algorithm migration). Retention (dropping a whole shard prefix) is an operational action performed outside the layer and, once the chain is anchored externally, recorded as such.
+Both timestamps on this table are **`bigint` Unix nanoseconds, not `timestamptz`**, because both are hash inputs and one of them is also bound into the AEAD's AAD. Storing them as timestamps would delegate their precision to the dialect, and the dialects disagree (§7.6). The conversion to and from `time.Time` belongs to the application layer, which is the only place that knows it is dealing with a time at all. The rule that separates this table from the rest of the schema is short enough to state once: **a timestamp that is hashed is stored as an integer; a timestamp that is merely recorded is stored as a timestamp.** Ticket rows, and every other table, keep `caas.timestamp.v1.Timestamp`. The cost is SQL ergonomics — an epoch integer does not compare against `now() - interval '7 days'` and reads as a bare number in `psql` — which this table can afford: ordering is by `version`, and retention drops a version prefix rather than a time range.
+
+Entries and their metadata are **append-only**. The `update_time_ns` exists if needed in future use-cases, however, the layer currently offers no method to update or delete an entry. Update/Deletion of entries may happen if oplog entries are re-encrypted (eg. algorithm migration). Retention (dropping a whole shard prefix) is an operational action performed outside the layer and, once the chain is anchored externally, recorded as such.
 
 The payload plaintext is a proto-encoded operation queue (`Operations`). Operations are ordered within the queue in the order the layer executed them, and the queue is sealed when the entry is built. Their structure is specified in §7.4.1.
 
@@ -718,8 +720,8 @@ hash             = H( 0x01
                     ‖ lp(domain)
                     ‖ be64(version)
                     ‖ prev_hash
-                    ‖ be64(create_time_unix_nano)
-                    ‖ be64(update_time_unix_nano)
+                    ‖ be64(create_time_ns)
+                    ‖ be64(update_time_ns)
                     ‖ lp(aead_key_name) ‖ be32(aead_key_version)
                     ‖ lp(aead_metadata)
                     ‖ lp(aead_ciphertext)
@@ -730,17 +732,19 @@ metadata_hash    = H( 0x03 ‖ Σ over pairs sorted by (key, value) of lp(key) �
 
 **All AEAD fields are hash inputs.** `aead_key_name`, `aead_key_version`, and `aead_metadata` describe how the ciphertext was produced, and everything needed to reconstruct the `CiphertextBlob` for decryption (§7.10). Leaving any of them outside the hash would let an edit to a key version or a provider nonce pass verification unnoticed by a party holding no key — which is precisely the R8 property the chain exists to give. Tampering with one of them would otherwise surface only as a decryption failure, indistinguishable from corruption and invisible to a verifier that never decrypts.
 
-**`update_time` is a hash input; it is not in the AAD.** The entry is append-only today, but the
+**`update_time_ns` is a hash input; it is not in the AAD.** The entry is append-only today, but the
 design deliberately leaves room for chains built in *chunks* — every N entries a head is created
 and anchored with an asymmetric signature — where a legitimate re-wrap rewrites a bounded segment
 rather than the whole history, and append-only becomes a per-chunk property rather than a
-table-wide one. Keeping `update_time` hashed means such a rewrite is recorded rather than silent.
-Keeping it out of the AAD means a re-wrap does not have to reproduce the original timestamp to
-decrypt what it is re-wrapping.
+table-wide one. Keeping `update_time_ns` hashed means such a rewrite is recorded rather than silent.
+Keeping it out of the AAD means a previous hash update does not require re-wrapping.
 
-**Re-wrapping requires re-chaining.** The chain covers the ciphertext, so re-encrypting an entry
-changes its `hash` and invalidates every successor's `prev_hash`: the chain from that entry onward
-must be recomputed. That is a real operation — an algorithm or provider retirement (§7.9) forces it
+**Re-wrapping requires re-chaining, but only re-chaining.** The chain covers the ciphertext, so
+re-encrypting an entry changes its `hash` and invalidates every successor's `prev_hash`: the chain
+from that entry onward must be recomputed. It does **not** have to be re-encrypted, because the AAD
+binds position and creation time but not `prev_hash` (§7.6) — the successors' ciphertexts stay valid
+under their unchanged AADs. Re-chaining is therefore a rehash of the suffix, not a
+decrypt-and-re-encrypt of it. That is a real operation — an algorithm or provider retirement (§7.9) forces it
 — and it is, by construction, byte-for-byte indistinguishable from an adversary rewriting history.
 Only an external anchor makes the two distinguishable, which is why chunked chains with signed,
 anchored heads are the shape this design leaves room for, and why unanchored re-chaining must be an
@@ -766,12 +770,28 @@ The payload is protected by **envelope encryption only**. The per-entry MAC of v
 ```
 aead_ciphertext = Encrypt( keyName,
                            plaintext = proto(Operations),
-                           aad       = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash )
+                           aad       = 0x02 ‖ lp(domain) ‖ be64(version)
+                                            ‖ be64(create_time_ns) )
 ```
 
 Binding `version` into the AAD means a ciphertext lifted from one entry and pasted into another fails authenticated decryption, independently of the chain. That matters because the chain alone does not stop it: the hash is unkeyed, so an adversary with write access to the entries table can transplant a ciphertext and recompute a consistent hash. Forging the AAD binding instead requires the encryption key, which is not in the database. The two mechanisms therefore cover different adversaries — the chain catches deletion, reordering and truncation; the AAD catches transplant-with-rehash — and neither subsumes the other. The AAD also protects the path where `Oplog.Read` decrypts a range without `VerifyChain` having run first, where it is the only binding in force.
 
-`update_time` is deliberately **not** in the AAD, though it is in the hash (§7.5): a re-wrap must be able to decrypt what it is re-wrapping without first reproducing the original timestamp.
+#### What the AAD covers, and why that line
+
+The AAD is the **keyed** half of the entry's protection, so a field belongs in it when a lie about that field, told by someone who can write the table but does not hold the key, would still be believed. Everything else is protected by the chain alone, which that adversary can recompute.
+
+| Field | In AAD | Reasoning |
+|---|:--:|---|
+| `domain`, `version` | yes | The entry's position. Without them a ciphertext can be transplanted and the moved copy re-hashed into a chain that verifies |
+| `create_time` | yes | The entry's claim about *when*. A timestamp rewritten and re-hashed would otherwise decrypt cleanly, leaving the log readable and wrong — worse, for an audit record, than visibly broken |
+| `prev_hash`, `update_time` | **no** | See below |
+| metadata | no | Chain-protected only. See the asymmetry noted below |
+
+**`prev_hash` is deliberately excluded, and this is a change from the earlier design.** Including it bound a ciphertext to its chain context, which is a genuine but small benefit: an isolated stolen ciphertext becomes less useful. The cost is disproportionate. Re-chaining *changes* `prev_hash` for every entry after the one that moved, so with `prev_hash` in the AAD a re-wrap of a single entry would invalidate the AAD of the entire suffix — forcing every downstream entry to be decrypted and re-encrypted, not merely re-hashed. With it excluded, a re-chain is a pure rehash of the suffix. Since `(domain, version)` is already unique, dropping `prev_hash` costs nothing in transplant resistance. Same goes for `update_time_ns`: the AEAD must not be re-wrapped if the `previous_hash` changes.
+
+**A known asymmetry.** Entry metadata — actor, request id — is a hash input via `metadata_hash` but is *not* in the AAD, so "who did this" is protected only by the unkeyed chain while "when" and "where" are protected by the key. That is a deliberate, and debatable, line: metadata is caller-defined and open-ended, and binding it into the AAD would make every key of it immutable and require it to be reproduced byte-for-byte at decryption. Revisiting it is a candidate for the hardening work of §10.
+
+**Exactness is structural, not a discipline.** `create_time_ns` appears in both the AAD and the hash as `be64`, so the value bound at encryption, the value hashed, and the value persisted must be the same value — bit for bit, on every driver, forever. That is why the column is a `bigint` of Unix nanoseconds rather than a `timestamptz` (§7.4): a timestamp column delegates precision to the dialect, and the dialects disagree. PostgreSQL `timestamptz` keeps microseconds, MySQL `DATETIME` without `(6)` keeps seconds, SQLite round-trips full nanoseconds. An entry written under one and verified under another would fail to decrypt *and* report a hash mismatch, and — worst of all — a test suite on SQLite would never see it. An integer removes the failure mode instead of documenting a truncation rule someone has to remember.
 
 Decryption failure surfaces to an oplog caller as `ErrDataLoss`, never `ErrInvalidArgument` — a payload that will not authenticate is a data-integrity event. The wrapper itself reports the generic `CodeUnwrapping`; the translation happens at the audit layer's boundary (§7.10).
 
@@ -1212,6 +1232,23 @@ own handle:
   statement runs on the transaction's handle.
 
 **NB**: Benchmarking may determine whether a single SQL statement `SELECT CURRENT_TIMESTAMP` is faster than per-query reference to `CURRENT_TIMESTAMP`
+
+### 2. Two timestamp representations
+
+`oplog_entries` stores `create_time_ns`/`update_time_ns` as `bigint` Unix nanoseconds; every other
+table stores `timestamptz` via `caas.timestamp.v1.Timestamp`. The rule: **a timestamp that is hashed
+is stored as an integer; a timestamp that is merely recorded is stored as a timestamp** (§7.4).
+
+Two consequences to expect, neither of them a bug:
+
+- **Same instant, different rendering.** Rows written in one transaction take the same
+  `Writer.Now(ctx)` value, but on Postgres the ordinary tables truncate it to microseconds while the
+  entry keeps full nanoseconds. Comparing the two by hand shows differing digits below the
+  microsecond.
+- **SQLite hides precision bugs.** SQLite round-trips full nanoseconds; Postgres `timestamptz`
+  keeps microseconds and MySQL `DATETIME` seconds. Anything that reintroduces a timestamp column
+  for a hashed value passes the SQLite suite and fails only in production, which is why the
+  entry round-trip test is `[PG]` (testcases §17.5).
 
 ---
 

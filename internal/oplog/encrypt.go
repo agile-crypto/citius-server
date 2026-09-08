@@ -50,18 +50,28 @@ func (e *Entry) Decrypt(ctx context.Context, w wrapping.AEADWrapper) error {
 }
 
 // aad builds the additional authenticated data binding a ciphertext to this
-// entry's position in its chain.
+// entry's position and to its claim about when it happened.
 //
-//	aad = 0x02 ‖ lp(domain) ‖ be64(version) ‖ prev_hash ‖ be64(create_time_unix_nano)
+//	aad = 0x02 ‖ lp(domain) ‖ be64(version) ‖ be64(create_time_ns)
 //
-// `update_time` is deliberately absent: a re-wrap must be able to open what it is
-// re-wrapping without first reproducing the original timestamp, whereas
-// `create_time` is fixed for the life of the entry. Including prev_hash means an
-// entry cannot be opened without its correct chain context, so an isolated
-// stolen ciphertext is of little use.
+// The AAD is the keyed half of the entry's protection, so it carries exactly the
+// fields a table-writing adversary without the key could otherwise lie about
+// convincingly: position, and time. Everything else is covered by the chain
+// alone, which such an adversary can recompute.
+//
+// `prev_hash` is deliberately absent. It would bind a ciphertext to its chain
+// context, but re-chaining changes `prev_hash` for every entry after the one that
+// moved — so including it would turn a re-wrap of one entry into a
+// decrypt-and-re-encrypt of the entire suffix, rather than a rehash of it. Since
+// (domain, version) is already unique, excluding it costs nothing in transplant
+// resistance.
+//
+// `update_time_ns` is absent for a related reason: a re-wrap must be able to open
+// what it is re-wrapping without first reproducing a timestamp the re-wrap is
+// itself about to change.
 //
 // The same AAD must be reproduced byte for byte at decryption, which makes
-// domain, version, prev_hash and create_time immutable once written.
+// domain, version and create_time_ns immutable once written.
 func (e *Entry) aad() []byte {
 	panic("not implemented")
 }

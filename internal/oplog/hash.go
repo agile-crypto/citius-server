@@ -43,7 +43,7 @@ func Genesis(ctx context.Context, h wrapping.Hasher, domain string) (*wrapping.H
 //
 //	hash = H( 0x01
 //	        ‖ lp(domain) ‖ be64(version) ‖ prev_hash
-//	        ‖ be64(create_time_unix_nano) ‖ be64(update_time_unix_nano)
+//	        ‖ be64(create_time_ns) ‖ be64(update_time_ns)
 //	        ‖ lp(aead_key_name) ‖ be32(aead_key_version)
 //	        ‖ lp(aead_metadata) ‖ lp(aead_ciphertext)
 //	        ‖ metadata_hash )
