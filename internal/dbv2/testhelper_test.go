@@ -7,10 +7,9 @@ package dbv2
 //
 // # Arrange with raw GORM, act through the layer
 //
-// The helpers deliberately split in two. Arrangement (openRawGORM, mustCreateUser,
+// The helpers deliberately split in two. Arrangement (mustCreateUser,
 // mustCreateRole) and raw assertions (requireUserRow, requireUserRowGone) go
-// straight to GORM; only the act step and the layer-level assertions
-// (requireUser, requireUserGone) go through [Reader] / [Writer].
+// straight to GORM; only the act step goes through [Handle].
 //
 // This matters for a test suite whose job is to verify the layer: seeding rows
 // through the same Create path a test is exercising makes a failure ambiguous —
@@ -20,12 +19,11 @@ package dbv2
 // # Test database
 //
 // Each test gets its own SQLite file under the temporary directory Go gives it,
-// auto-migrated for models listed in the variable [testModels] and removed with that directory when the
-// test ends. SQLite is not the deployment target; it is used because it exercises the same GORM and
-// database/sql paths without an external service. Behaviour that depends on
-// PostgreSQL semantics (advisory locks, ON CONFLICT targets, SQLSTATE 40001,
-// SKIP LOCKED, LSN waits) needs an integration test against Postgres instead, and
-// is marked as such in design-docs/testcases.md.
+// auto-migrated for models listed in the variable [testModels] and removed with
+// that directory when the test ends. SQLite and PostgreSQL are both production
+// dialects (spec v3 §2); behaviour that depends on PostgreSQL semantics
+// (SQLSTATE 40001, READ ONLY DEFERRABLE) is tested against the PostgreSQL test
+// instance and skipped without one.
 
 import (
 	"bytes"
@@ -49,7 +47,6 @@ import (
 
 	"github.com/agile-crypto/citius-server/internal/core"
 	testhelper "github.com/agile-crypto/citius-server/internal/dbv2/test"
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // ---------------------------------------------------------------------------
@@ -108,18 +105,6 @@ func (Role) TableName() string { return "roles" }
 type vetError struct{ msg string }
 
 func (e *vetError) Error() string { return e.msg }
-
-// alwaysInvalidUser embeds [User] and overrides VetForWrite to fail regardless of
-// field values, so tests can distinguish "the model rejected this value" from
-// "validation ran at all" — needed to verify WithSkipVetForWrite.
-type alwaysInvalidUser struct {
-	User
-}
-
-// VetForWrite always fails.
-func (a *alwaysInvalidUser) VetForWrite(_ context.Context, _ core.WriteOp) error {
-	return &vetError{msg: "alwaysInvalidUser: validation always fails"}
-}
 
 // testModels is every schema the test databases are migrated for.
 //
@@ -181,15 +166,6 @@ func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
 
 // openRawGORM returns only the raw handle of [openTestDB].
 //
-// This is the arrangement and raw-assertion handle, and the second connection
-// that [SwapSafeDB.Swap] tests swap in.
-func openRawGORM(t *testing.T, label string) *gorm.DB {
-	t.Helper()
-
-	_, g := openTestDB(t, label)
-	return g
-}
-
 // setupDB returns a *[DB] over a freshly migrated per-test SQLite database,
 // together with the raw handle for arrangement and raw assertions.
 func setupDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
@@ -297,14 +273,6 @@ func truncatePostgres(t *testing.T, g *gorm.DB) {
 	if err := g.Exec(stmt).Error; err != nil {
 		t.Fatalf("truncatePostgres: %v", err)
 	}
-}
-
-// setupSwapSafeDB is [setupDB] wrapped in a *[SwapSafeDB].
-func setupSwapSafeDB(t *testing.T, opt ...Option) (*SwapSafeDB, *gorm.DB) {
-	t.Helper()
-
-	d, g := setupDB(t, opt...)
-	return NewSwapSafe(d), g
 }
 
 // ---------------------------------------------------------------------------
@@ -426,29 +394,6 @@ func mustCreateSampleUsersWithRoles(t *testing.T, g *gorm.DB) ([]*User, []*Role)
 // ---------------------------------------------------------------------------
 // Assertion helpers
 // ---------------------------------------------------------------------------
-
-// requireUser asserts through the layer that a user with the given id exists, and
-// returns it. Use it when the read path is part of what is being verified.
-func requireUser(t *testing.T, r Reader, id string) *User {
-	t.Helper()
-
-	var u User
-	require.NoError(t, r.LookupByID(context.Background(), &u, id),
-		"requireUser(%s): expected the row to be found", id)
-	return &u
-}
-
-// requireUserGone asserts through the layer that no user with the given id
-// exists, and that the failure is a not-found rather than any other error.
-func requireUserGone(t *testing.T, r Reader, id string) {
-	t.Helper()
-
-	var u User
-	err := r.LookupByID(context.Background(), &u, id)
-	require.Error(t, err, "requireUserGone(%s): expected an error", id)
-	require.True(t, errors.IsNotFound(err),
-		"requireUserGone(%s): expected a not-found error, got %v", id, err)
-}
 
 // requireUserRow asserts with raw GORM that the row exists, and returns it.
 //

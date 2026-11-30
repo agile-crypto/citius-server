@@ -1,5 +1,7 @@
 # `internal/dbv2` — Persistent Storage Layer Specification (v2)
 
+> **Superseded** by [`persistent-storage-spec-v3.md`](./persistent-storage-spec-v3.md). Kept for the history of the design; §8 of v3 lists what was removed and why.
+
 The implementation contract for the citius-server persistent storage abstraction: a
 super-GORM read/write layer over PostgreSQL, driver-agnostic by construction.
 

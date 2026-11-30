@@ -37,14 +37,14 @@ const (
 	//	corruption / integrity failure    → CodeDataLoss
 	//	unsupported by the active dialect → CodeNotImplemented
 
-	CodeMultipleRecords       // 17 — a single-row lookup matched more than one row
-	CodeStaleVersion          // 18 — optimistic-lock compare-and-swap matched zero rows
-	CodeForeignKeyViolated    // 19 — foreign-key constraint violation
-	CodeSerializationFailure  // 20 — transaction serialization failure (retryable)
-	CodeDeadlock              // 21 — deadlock detected (retryable)
-	CodeTicketNotFound        // 22 — oplog domain ticket row absent (not seeded)
-	CodeTicketAlreadyRedeemed // 23 — another transaction advanced the domain sequence first
-	CodeFailedRollback        // 24 — a transaction rollback itself failed
+	CodeMultipleRecords      // 17 — a single-row lookup matched more than one row
+	CodeStaleVersion         // 18 — optimistic-lock compare-and-swap matched zero rows
+	CodeForeignKeyViolated   // 19 — foreign-key constraint violation
+	CodeSerializationFailure // 20 — transaction serialization failure (retryable)
+	CodeDeadlock             // 21 — deadlock detected (retryable)
+	_                        // 22 — retired (was CodeTicketNotFound, oplog removed in storage spec v3)
+	_                        // 23 — retired (was CodeTicketAlreadyRedeemed, oplog removed in storage spec v3)
+	CodeFailedRollback       // 24 — a transaction rollback itself failed
 )
 
 // GRPCCode maps an core Code to the nearest gRPC status code.
@@ -59,15 +59,15 @@ func GRPCCode(err error) codes.Code {
 	}
 	switch e.Code {
 	case CodeKeyNotFound, CodePolicyNotFound, CodeTemplateNotFound,
-		CodeProviderNotFound, CodeNotFound, CodeTicketNotFound:
+		CodeProviderNotFound, CodeNotFound:
 		return codes.NotFound
 	case CodePolicyViolation:
 		return codes.PermissionDenied
 	case CodeInvalidArgument:
 		return codes.InvalidArgument
-	case CodeStaleVersion, CodeSerializationFailure, CodeDeadlock, CodeTicketAlreadyRedeemed:
+	case CodeStaleVersion, CodeSerializationFailure, CodeDeadlock:
 		// gRPC Aborted is defined for concurrency conflicts: transaction aborts
-		// and sequencer/compare-and-swap check failures.
+		// and compare-and-swap check failures.
 		return codes.Aborted
 	case CodeForeignKeyViolated:
 		return codes.FailedPrecondition
@@ -103,7 +103,7 @@ func IsPolicyViolation(err error) bool { return hasCode(err, CodePolicyViolation
 // IsNotFound reports whether err is any "not found" variant.
 func IsNotFound(err error) bool {
 	return hasCode(err, CodeNotFound, CodeKeyNotFound, CodePolicyNotFound,
-		CodeTemplateNotFound, CodeProviderNotFound, CodeTicketNotFound)
+		CodeTemplateNotFound, CodeProviderNotFound)
 }
 
 // IsNotImplemented reports whether the operation is a stub.
@@ -138,14 +138,6 @@ func IsSerializationFailure(err error) bool { return hasCode(err, CodeSerializat
 // IsDeadlock reports whether the database detected a deadlock.
 func IsDeadlock(err error) bool { return hasCode(err, CodeDeadlock) }
 
-// IsTicketNotFound reports whether an oplog domain ticket row is absent.
-// This is an operational error: the domain was never seeded by a migration.
-func IsTicketNotFound(err error) bool { return hasCode(err, CodeTicketNotFound) }
-
-// IsTicketAlreadyRedeemed reports whether another transaction advanced the
-// oplog domain sequence first. The whole unit of work should be retried.
-func IsTicketAlreadyRedeemed(err error) bool { return hasCode(err, CodeTicketAlreadyRedeemed) }
-
 // IsFailedRollback reports whether a transaction rollback itself failed.
 //
 // It never travels alone: the error that caused the rollback is reported
@@ -156,14 +148,13 @@ func IsTicketAlreadyRedeemed(err error) bool { return hasCode(err, CodeTicketAlr
 func IsFailedRollback(err error) bool { return hasCode(err, CodeFailedRollback) }
 
 // IsConcurrencyConflict reports whether err is any conflict that a bounded retry
-// can legitimately resolve: a lost compare-and-swap, a serialization failure, a
-// deadlock, or a redeemed ticket.
+// can legitimately resolve: a lost compare-and-swap, a serialization failure, or
+// a deadlock.
 //
 // It describes the *meaning* of the error only. Whether to retry, how often, and
 // with what backoff is the caller's policy, not this package's.
 func IsConcurrencyConflict(err error) bool {
-	return hasCode(err, CodeStaleVersion, CodeSerializationFailure,
-		CodeDeadlock, CodeTicketAlreadyRedeemed)
+	return hasCode(err, CodeStaleVersion, CodeSerializationFailure, CodeDeadlock)
 }
 
 // hasCode returns true if any error in the chain is an *Error with one of the given codes.

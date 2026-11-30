@@ -1,5 +1,7 @@
 # `internal/dbv2` — Test Case Specification
 
+> **Superseded.** These cases target the v2 surface. The v3 layer ([`persistent-storage-spec-v3.md`](./persistent-storage-spec-v3.md)) keeps the construction, `DoTx`, error-translation, logging, backoff and breaker cases, ported to `Handle`/`Execute` in `internal/dbv2/*_test.go`; the CRUD, option, hook, oplog, replica and `SwapSafeDB` cases are removed with the features they tested.
+
 Planned test cases for the surface declared in **Phase 0 — Foundation** of
 [`gorm-persistent-storage-spec.md`](./gorm-persistent-storage-spec.md).
 

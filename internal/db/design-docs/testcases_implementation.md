@@ -1,5 +1,7 @@
 # `internal/dbv2` — Test Case Implementation Notes
 
+> **Superseded.** These cases target the v2 surface. The v3 layer ([`persistent-storage-spec-v3.md`](./persistent-storage-spec-v3.md)) keeps the construction, `DoTx`, error-translation, logging, backoff and breaker cases, ported to `Handle`/`Execute` in `internal/dbv2/*_test.go`; the CRUD, option, hook, oplog, replica and `SwapSafeDB` cases are removed with the features they tested.
+
 Companion to [`testcases.md`](./testcases.md). It records every place where the
 implemented suite departs from the planned one, so the two documents can be read
 side by side: the first column is always the test case number from

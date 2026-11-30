@@ -1,82 +1,49 @@
-// Package dbv2 is the persistent storage abstraction for citius-server.
+// Package dbv2 is the thin storage layer of citius-server.
 //
-// It wraps GORM and exposes [Reader], [Writer] and [ReadWriter] interfaces that
-// repositories depend on instead of *gorm.DB, making the persistence layer the
-// single choke point through which all storage access flows.
+// It owns the connection, the transaction boundary and the meaning of errors,
+// and hands repositories the *gorm.DB for everything else. The implementation
+// contract is internal/db/design-docs/persistent-storage-spec-v3.md.
 //
-// The implementation contract is
-// internal/db/design-docs/gorm-persistent-storage-spec.md. This package
-// supersedes internal/db, which is preserved untouched until callers migrate.
+// # Scope
 //
-// # Scope contract
-//
-//  1. It abstracts the link between Go data and SQL storage. Nothing outside it
-//     touches GORM or the driver.
-//  2. It provides mechanism, not policy. Every option is a primitive the
-//     application composes; the layer never decides when to retry, which
-//     invariant to enforce, or how to reconcile.
-//  3. It contains no application logic and no failure-recovery machinery — no
-//     reconcilers, state machines, outbox relays or business rules.
-//
-// # Types
-//
-//   - [DB] — plain GORM wrapper implementing [ReadWriter]. No mutex. Use in
-//     tests and single-node services.
-//   - [SwapSafeDB] — embeds *[DB] and adds a mutex so [SwapSafeDB.Swap] can
-//     replace the underlying connection with no data race. Use in long-lived
-//     services that need credential rotation or replica promotion.
-//
-// Both satisfy [ReadWriter], so the choice is a deployment concern invisible to
-// repositories.
+//  1. It opens and configures the database, runs units of work with retries,
+//     and translates driver errors into stable codes. Nothing else.
+//  2. Repositories use GORM directly through [Handle.Execute]: queries, CRUD,
+//     version guards, ON CONFLICT and locking clauses are GORM calls written in
+//     the repository.
+//  3. Mechanism, not policy: the caller decides when to retry, which isolation
+//     level an operation needs, and which invariant a write must check.
+//  4. No application logic: no audit log, outbox relay, cache or scheduler.
 //
 // # Quick start
 //
-//	handle, err := dbv2.New(ctx, postgres.Open(dsn),
+//	db, err := dbv2.Open(ctx, dbv2.DBNamePostgres, dsn,
 //	    dbv2.WithMaxOpenConns(25),
 //	    dbv2.WithConnMaxLifetime(30*time.Minute),
 //	)
 //	if err != nil { ... }
-//	defer handle.Close()
+//	defer db.Close()
 //
-//	// A repository depends on Reader/Writer, never on *DB:
-//	user, err := dbv2.LookupBy[User](ctx, handle, id)
-//
-//	// A unit of work:
-//	err = handle.DoTx(ctx, func(ctx context.Context, r dbv2.Reader, w dbv2.Writer) error {
-//	    return dbv2.Create(ctx, w, &model)
+//	// A repository depends on dbv2.Handle and uses GORM inside Execute:
+//	err = h.Execute(ctx, func(tx *gorm.DB) error {
+//	    return tx.Create(&row).Error
 //	})
 //
-// # Implementation status
-//
-// This package is being built in the phases defined by §11 of the
-// specification. Phase 0 (Foundation) declares the complete interface, type and
-// option surface so it never churns, and implements only what carries no
-// behaviour: option constructors, option resolution, and trivial constructors.
-// Every other body is a stub returning [errors.CodeNotImplemented], so a
-// premature call fails loudly instead of silently succeeding.
-//
-// Landing per phase:
-//
-//	phase 0  Reader/Writer/ReadWriter, DB, New, pool config, Escape, generics,
-//	         slog logger, error translation, default retry classifier
-//	phase 1  WithVersion, WithOnConflict, WithFieldMasks/WithNullPaths,
-//	         WithReturnRowsAffected, DoTx retry loop
-//	phase 2  IsTx, join-vs-WithNestedTransaction, WithTxIsolation, WithReadOnly, Now,
-//	         write hooks
-//	phase 3  oplog: Ticketer, Oplog, audit options
-//	phase 4  Migrator, advisory-lock single runner, seeding
-//	phase 5  SwapSafeDB, CircuitBreaker wiring, WithQueryTimeout, advisory
-//	         locks, replica routing
-//	phase 6  LookupWhere, Query, Exec, ScanRows, WithLimit/WithOrder,
-//	         WithLockForUpdate
+//	// A unit of work, retried on serialization failures and lost version races:
+//	err = db.DoTx(ctx, func(ctx context.Context, tx dbv2.Handle) error {
+//	    now, _ := tx.Now(ctx)
+//	    return tx.Execute(ctx, func(g *gorm.DB) error {
+//	        res := g.Model(&keyRow{}).
+//	            Where("key_id = ? AND row_version = ?", id, observed).
+//	            Updates(map[string]any{"row_version": observed + 1, "update_time": now})
+//	        return dbv2.CheckRows(ctx, res, true)
+//	    })
+//	}, dbv2.WithBackoff(dbv2.ExpBackoff{}))
 //
 // # Import policy
 //
-// dbv2 may import internal/core, internal/errors, the generated
-// gen/go/server/store protos, the stdlib, gorm.io/*, gormigrate, and the
-// KMS-wrapping library. It must NOT import any domain package (key, policy,
-// provider, service, app, template, storage).
-//
-// Drivers (gorm.io/driver/postgres, gorm.io/driver/sqlite) are selected at the
-// binary layer and reach this package only as a gorm.Dialector.
+// dbv2 may import internal/errors, the stdlib, gorm.io/* and the two GORM
+// drivers. mattn/go-sqlite3 is named in errors.go only, to read SQLite result
+// codes. It must NOT import any domain package (key, policy, provider, service,
+// app, template, storage).
 package dbv2

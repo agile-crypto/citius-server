@@ -48,8 +48,6 @@ var allCodes = []struct {
 	{"CodeForeignKeyViolated", errors.CodeForeignKeyViolated},
 	{"CodeSerializationFailure", errors.CodeSerializationFailure},
 	{"CodeDeadlock", errors.CodeDeadlock},
-	{"CodeTicketNotFound", errors.CodeTicketNotFound},
-	{"CodeTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed},
 	{"CodeFailedRollback", errors.CodeFailedRollback},
 }
 
@@ -63,7 +61,7 @@ func wrapTwice(err error) error {
 	return errors.Wrap(context.TODO(), "dbv2.test.outer", errors.Wrap(context.TODO(), "dbv2.test.inner", err))
 }
 
-// 2.1 — no two Code constants share a value, and the storage codes occupy 17–24.
+// 2.1 — no two Code constants share a value, and the storage codes keep their values (22 and 23 are retired).
 func TestStorageCodes_AreDistinct(t *testing.T) {
 	seen := map[errors.Code]string{}
 	for _, c := range allCodes {
@@ -82,8 +80,6 @@ func TestStorageCodes_AreDistinct(t *testing.T) {
 		{"CodeForeignKeyViolated", errors.CodeForeignKeyViolated, 19},
 		{"CodeSerializationFailure", errors.CodeSerializationFailure, 20},
 		{"CodeDeadlock", errors.CodeDeadlock, 21},
-		{"CodeTicketNotFound", errors.CodeTicketNotFound, 22},
-		{"CodeTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed, 23},
 		{"CodeFailedRollback", errors.CodeFailedRollback, 24},
 	}
 	for _, c := range storage {
@@ -136,16 +132,6 @@ func TestIsDeadlock(t *testing.T) {
 	requirePredicateOnlyFor(t, "IsDeadlock", errors.IsDeadlock, errors.CodeDeadlock)
 }
 
-// 2.7
-func TestIsTicketNotFound(t *testing.T) {
-	requirePredicateOnlyFor(t, "IsTicketNotFound", errors.IsTicketNotFound, errors.CodeTicketNotFound)
-}
-
-// 2.8
-func TestIsTicketAlreadyRedeemed(t *testing.T) {
-	requirePredicateOnlyFor(t, "IsTicketAlreadyRedeemed", errors.IsTicketAlreadyRedeemed, errors.CodeTicketAlreadyRedeemed)
-}
-
 // 2.14
 func TestIsFailedRollback(t *testing.T) {
 	requirePredicateOnlyFor(t, "IsFailedRollback", errors.IsFailedRollback, errors.CodeFailedRollback)
@@ -174,11 +160,6 @@ func TestFailedRollback_CarriesBothCodes(t *testing.T) {
 	require.ErrorIs(t, err, rbErr, "the rollback's error stays reachable")
 }
 
-// 2.9 — CodeTicketNotFound satisfies the aggregate IsNotFound.
-func TestIsNotFound_IncludesTicketNotFound(t *testing.T) {
-	require.True(t, errors.IsNotFound(errWith(errors.CodeTicketNotFound)))
-}
-
 // 2.10 — CodeStaleVersion does not satisfy IsNotFound. This is the exact defect
 // v1 shipped.
 func TestIsNotFound_ExcludesStaleVersion(t *testing.T) {
@@ -195,7 +176,6 @@ func TestIsConcurrencyConflict(t *testing.T) {
 		{"stale version", errWith(errors.CodeStaleVersion), true},
 		{"serialization failure", errWith(errors.CodeSerializationFailure), true},
 		{"deadlock", errWith(errors.CodeDeadlock), true},
-		{"ticket already redeemed", errWith(errors.CodeTicketAlreadyRedeemed), true},
 		{"not found", errWith(errors.CodeNotFound), false},
 		{"already exists", errWith(errors.CodeAlreadyExists), false},
 		{"invalid argument", errWith(errors.CodeInvalidArgument), false},
@@ -220,9 +200,7 @@ func TestGRPCCode_StorageCodes(t *testing.T) {
 		{"stale version", errors.CodeStaleVersion, codes.Aborted},
 		{"serialization failure", errors.CodeSerializationFailure, codes.Aborted},
 		{"deadlock", errors.CodeDeadlock, codes.Aborted},
-		{"ticket already redeemed", errors.CodeTicketAlreadyRedeemed, codes.Aborted},
 		{"foreign key violated", errors.CodeForeignKeyViolated, codes.FailedPrecondition},
-		{"ticket not found", errors.CodeTicketNotFound, codes.NotFound},
 		{"multiple records", errors.CodeMultipleRecords, codes.Internal},
 	}
 	for _, tc := range tests {
@@ -245,8 +223,6 @@ func TestStorageCodePredicates_UnwrapThroughChain(t *testing.T) {
 		{"IsForeignKeyViolated", errors.CodeForeignKeyViolated, errors.IsForeignKeyViolated},
 		{"IsSerializationFailure", errors.CodeSerializationFailure, errors.IsSerializationFailure},
 		{"IsDeadlock", errors.CodeDeadlock, errors.IsDeadlock},
-		{"IsTicketNotFound", errors.CodeTicketNotFound, errors.IsTicketNotFound},
-		{"IsTicketAlreadyRedeemed", errors.CodeTicketAlreadyRedeemed, errors.IsTicketAlreadyRedeemed},
 		{"IsFailedRollback", errors.CodeFailedRollback, errors.IsFailedRollback},
 		{"IsNotFound", errors.CodeNotFound, errors.IsNotFound},
 		{"IsAlreadyExists", errors.CodeAlreadyExists, errors.IsAlreadyExists},

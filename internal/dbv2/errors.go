@@ -33,6 +33,7 @@ import (
 //	57P01, 08006, connection refused, I/O error           → CodeUnavailable
 //	53100 disk full, corruption indicators                → CodeDataLoss
 //	SQLite BUSY (5) / LOCKED (6)                          → CodeSerializationFailure
+//	25006 read-only transaction / SQLite READONLY (8)     → CodeInvalidArgument
 //	gorm.ErrInvalidData, ErrPrimaryKeyRequired,
 //	  ErrModelValueRequired, ErrInvalidField              → CodeInvalidArgument
 //	already an *errors.Error                              → code preserved, Op extended
@@ -40,24 +41,22 @@ import (
 //
 // Three implementation choices are deliberate and load-bearing:
 //
-//   - SQLite BUSY/LOCKED maps to CodeSerializationFailure so that the test
-//     dialect exercises the same retry path as PostgreSQL 40001. Without this
-//     equivalence the retry loop could only be tested against a live Postgres.
-//   - CodeStaleVersion is never produced here. It cannot be recognized from a
-//     driver error at all: a compare-and-swap that loses simply affects zero
-//     rows. Only the write path knows whether a [WithVersion] guard was in
-//     effect, so it decides between CodeStaleVersion and
-//     CodeNotFound.
-//   - No driver package is imported. SQLSTATE is read through the structural
-//     interface { SQLState() string }, which pgx's *pgconn.PgError satisfies,
-//     and the remaining conditions are recognized from GORM sentinels, stdlib
-//     sentinels, or — as a last resort — the driver message. That keeps this
-//     package driver-agnostic, as the layer's import policy requires.
+//   - SQLite BUSY/LOCKED maps to CodeSerializationFailure. With busy_timeout and
+//     immediate transactions, BUSY means the writer lock was not obtained in
+//     time; retrying the unit of work with backoff is the right response, the
+//     same as for PostgreSQL 40001.
+//   - CodeStaleVersion is never produced by translation. A compare-and-swap that
+//     loses simply affects zero rows; only the repository knows whether a
+//     version guard was in effect, and reports it through [CheckRows].
+//   - SQLSTATE is read through the structural interface { SQLState() string },
+//     which pgx's *pgconn.PgError satisfies, so no PostgreSQL driver is named.
+//     SQLite result codes are read from mattn/go-sqlite3's sqlite3.Error, the one
+//     driver type this package names.
 
 // wrapErrorIfNotNil converts a GORM or driver-level error into an *errors.Error carrying
 // the appropriate Code, and extends the Op chain with op.
 //
-// Every [Reader] and [Writer] method funnels its errors through wrapErrorIfNotNil before
+// Every [Handle] method funnels its errors through wrapErrorIfNotNil before
 // returning, which is what guarantees callers never see a driver type. An error
 // that is already an *errors.Error keeps its code and is only wrapped, so a
 // meaning assigned deeper in the layer is never overwritten by a shallower one.
@@ -187,6 +186,8 @@ func classifySQLState(state string) errors.Code {
 		return errors.CodeForeignKeyViolated
 	case "23502", "23514": // not_null_violation, check_violation
 		return errors.CodeInvalidArgument
+	case "25006": // read_only_sql_transaction: a write in a WithReadOnly transaction
+		return errors.CodeInvalidArgument
 	case "40001": // serialization_failure
 		return errors.CodeSerializationFailure
 	case "40P01": // deadlock_detected
@@ -229,6 +230,10 @@ func classifySQLiteCode(code sqlite3.ErrNo) errors.Code {
 		// Corruption, an unreadable file, an I/O failure or a full disk: the same
 		// family PostgreSQL reports as class 53, 58 and XX.
 		return errors.CodeDataLoss
+	case sqlite3.ErrReadonly:
+		// A write in a WithReadOnly transaction (query_only), the SQLite form of
+		// PostgreSQL's 25006.
+		return errors.CodeInvalidArgument
 	case sqlite3.ErrConstraint:
 		// Reached only when TranslateError did not fold the constraint onto a GORM
 		// sentinel — a CHECK or NOT NULL violation rather than a unique or foreign
@@ -268,10 +273,10 @@ func classifyDriverMessage(err error) errors.Code {
 	return errors.CodeUnknown
 }
 
-// defaultRetryable is the retry classifier [Writer.DoTx] uses when the caller
+// defaultRetryable is the retry classifier [Handle.DoTx] uses when the caller
 // supplies none. It reports true for the conflicts a bounded retry can genuinely
-// resolve — a lost compare-and-swap, a serialization failure, a deadlock, or a
-// ticket another transaction redeemed first — and false for everything else.
+// resolve — a lost compare-and-swap, a serialization failure or a deadlock — and
+// false for everything else.
 //
 // Notably it reports false for CodeUnavailable: a connection failure or an
 // exhausted retry budget is not resolved by retrying inside the same loop, and
@@ -293,4 +298,35 @@ func isRetryable(opts options, err error) bool {
 		return opts.withRetryable(err)
 	}
 	return defaultRetryable(err)
+}
+
+// CheckRows interprets the result of a single-row UPDATE or DELETE.
+//
+// It returns res.Error, translated, when set. Otherwise a statement that affected
+// no row is CodeStaleVersion when guarded is true (the statement carried a
+// version predicate) and CodeNotFound when it is false. The choice depends on
+// whether a guard was used, not on why no row matched: one
+// UPDATE ... WHERE id = ? AND version = ? cannot tell "no such row" from "stale
+// version" (spec §5.3).
+//
+// CodeStaleVersion is retried by the default [Handle.DoTx] classifier, so a
+// repository that returns it from a DoTx handler gets the whole unit of work
+// re-run.
+func CheckRows(ctx context.Context, res *gorm.DB, guarded bool) error {
+	const op errors.Op = "dbv2.CheckRows"
+
+	if res == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "result must not be nil")
+	}
+	if res.Error != nil {
+		return wrapErrorIfNotNil(ctx, op, ReadDBName(res.Name()), res.Error)
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	if guarded {
+		return errors.New(ctx, op, errors.CodeStaleVersion,
+			"version guard matched no row: the row was changed or removed concurrently")
+	}
+	return errors.New(ctx, op, errors.CodeNotFound, "no row matched")
 }

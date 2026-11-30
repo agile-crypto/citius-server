@@ -8,8 +8,7 @@ import (
 )
 
 type gormRepository struct {
-	reader  db.Reader
-	writer  db.Writer
+	handle  db.Handle
 	wrapper wrapping.Wrapper
 }
 
@@ -28,7 +27,7 @@ type gormRepository struct {
 // Allowed options:
 //   - withVetForWrite (optional): defaults to true
 func (r *gormRepository) CreateKey(ctx context.Context, key *Key, initialVersion *Version, opt ...Option) error {
-	err := r.writer.DoTx(ctx, func(_ context.Context, _ db.Reader, w db.Writer) error {
+	err := r.handle.DoTx(ctx, func(_ context.Context, _ db.Handle) error {
 		// Implementation for creating key and initial version
 		return nil
 	})

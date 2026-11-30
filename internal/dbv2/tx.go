@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Backoff computes the delay between [Writer.DoTx] retry attempts.
+// Backoff computes the delay between [Handle.DoTx] retry attempts.
 //
 // The layer owns the retry loop and ships correct implementations; which curve to
 // use is the caller's decision, made with [WithBackoff].
@@ -104,43 +104,75 @@ var (
 	_ Backoff = ExpBackoff{}
 )
 
-// runInTx runs handler as one transaction attempt, builds the transaction-scoped
-// handle with [newDB] and a [txConfig], and passes it to handler as both Reader
-// and Writer.
+// DoTx implements [Handle.DoTx].
+func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
+	const op errors.Op = "dbv2.(DB).DoTx"
+
+	if handler == nil {
+		return errors.New(ctx, op, errors.CodeInvalidArgument, "handler must not be nil")
+	}
+	opts := getOptsFrom(db.opts, opt...)
+
+	if db.IsTx() && !opts.withNestedTransaction {
+		// Join the outer transaction: no BEGIN, no COMMIT, no retry. A handler
+		// error propagates so the owner of the transaction can roll the whole
+		// unit of work back.
+		return handler(ctx, db)
+	}
+
+	backoff := opts.withBackoff
+	if backoff == nil {
+		backoff = ConstBackoff{Wait: DefaultBackoffWait}
+	}
+
+	for attempt := 0; ; attempt++ {
+		err := db.guard(ctx, op, opts, func(ctx context.Context) error {
+			return db.runInTx(ctx, handler, opts)
+		})
+		if err == nil {
+			return nil
+		}
+		if !isRetryable(opts, err) {
+			return errors.Wrap(ctx, op, err)
+		}
+		if attempt >= opts.withRetryLimit {
+			return errors.Wrap(ctx, op, err, errors.WithCode(errors.CodeUnavailable),
+				errors.WithMessage("retry limit of %d exhausted", opts.withRetryLimit))
+		}
+
+		timer := time.NewTimer(backoff.Next(attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Wrap(ctx, op, ctx.Err(), errors.WithCode(errors.CodeUnavailable))
+		case <-timer.C:
+		}
+	}
+}
+
+// runInTx runs handler as one transaction attempt and hands it a
+// transaction-scoped handle built with [newDB] and a [txConfig].
 //
-// It performs exactly one attempt; the retry loop belongs to [DB.DoTx].
+// It performs exactly one attempt; the retry loop belongs to [DB.DoTx]. Two
+// shapes reach it:
 //
-// Two shapes reach this method:
-//
-//   - Outside a transaction it issues BEGIN / COMMIT, applying sqlTxOptions.
-//   - Inside one — reached only with [WithNestedTransaction] — it establishes a
+//   - Outside a transaction it issues BEGIN / COMMIT.
+//   - Inside one, reached only with [WithNestedTransaction], it establishes a
 //     SAVEPOINT before the handler and rolls back to it on error, leaving the
-//     outer transaction alive. The savepoint is not released on success: it
-//     simply commits with the enclosing transaction.
+//     outer transaction alive. On success the savepoint commits with the
+//     enclosing transaction.
 //
-// Which of the two applies is decided by [DB.DoTx], not here: DoTx joins an
-// active transaction outright unless the caller asked for a nested one, so by the
-// time runInTx is reached a transaction is always wanted.
+// BEGIN / COMMIT / ROLLBACK are issued here rather than through GORM's
+// Transaction helper because Transaction discards the result of Rollback and
+// RollbackTo. A rollback that itself fails is logged and joined onto the
+// returned error, with the handler's error first so the code predicates keep
+// reporting what actually went wrong.
 //
-// The BEGIN / COMMIT / ROLLBACK sequence is issued here rather than through
-// GORM's Transaction helper for one reason: Transaction discards the result of
-// Rollback and RollbackTo. A rollback that itself fails is precisely the event a
-// caller must hear about — it leaves the connection in an indeterminate state —
-// so it is logged *and* joined onto the error returned. The handler's own error
-// stays first in the chain, so errors.Is and the code predicates keep reporting
-// what actually went wrong.
+// A panic in the handler rolls the attempt back before propagating.
 //
-// A panic in the handler rolls the attempt back before propagating, so a panicking
-// caller cannot leak an open transaction.
-//
-// The transaction-scoped handle inherits the *construction* options, not the
-// per-call ones: a retry limit or a backoff curve chosen for this unit of work
-// says nothing about the individual statements inside it, and leaking them into
-// every statement would make the handler's behaviour depend on how its caller
-// configured the transaction. The two values that *are* properties of the
-// transaction — its start time and whether it is read-only — travel in a
-// [txConfig] instead of in the options, where they are named and required rather
-// than optional.
+// The transaction-scoped handle inherits the construction options, not the
+// per-call ones: a retry limit chosen for this unit of work says nothing about
+// an inner DoTx.
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
 	const op errors.Op = "dbv2.(DB).runInTx"
 
@@ -148,39 +180,18 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		return err
 	}
 
-	sqlTxOpts := &sql.TxOptions{
-		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
-		// READ ONLY DEFERRABLE is read-only by definition; the caller does not
-		// have to say so twice.
-		ReadOnly: opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable,
+	readOnly := opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable
+	nested := db.IsTx() && opts.withNestedTransaction
+
+	tx, rollbackFn, err := db.beginAttempt(ctx, op, opts, nested, readOnly)
+	if err != nil {
+		return err
 	}
 
-	tx := db.underlying.WithContext(ctx)
-	var rollbackFn func() error
 	// A panic must not leave the transaction open. The flag rather than a plain
 	// defer keeps the non-panicking paths in charge of their own rollback, where
 	// the rollback's error is still returnable.
 	panicked := true
-	nested := db.IsTx() && opts.withNestedTransaction
-
-	if nested {
-		// nesting with savepoint
-		spID := new(maphash.Hash).Sum64() // copied from gorm.io/gorm, file finisher_api.go, method Transaction()
-		tx = tx.SavePoint(fmt.Sprintf("sp_%d", spID))
-		if tx.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
-		}
-		rollbackFn = func() error { return tx.RollbackTo(fmt.Sprintf("sp_%d", spID)).Error }
-	} else {
-		// otherwise start a new transaction
-		tx = tx.Begin(sqlTxOpts)
-		if tx.Error != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
-		}
-		rollbackFn = func() error { return tx.Rollback().Error }
-	}
-
-	// always roll back if transaction panic, then propagate panic to caller
 	defer func() {
 		if !panicked {
 			return
@@ -190,7 +201,7 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		}
 	}()
 
-	err := runHandler(ctx, tx, db.dbName, op, opts, db.opts, handler, sqlTxOpts)
+	err = db.runHandler(ctx, tx, op, opts, readOnly && !nested, handler)
 	panicked = false
 
 	if err != nil {
@@ -201,8 +212,11 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		return err
 	}
 
-	// Commit the Begin when not nested.
 	if !nested {
+		if err := db.endSQLiteReadOnly(ctx, op, tx, readOnly); err != nil {
+			_ = rollbackFn()
+			return err
+		}
 		if err := tx.Commit().Error; err != nil {
 			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
 		}
@@ -210,47 +224,88 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 	return nil
 }
 
-// runHandler runs the handler with a transaction-scoped handle.
+// beginAttempt opens one attempt: a SAVEPOINT when nested, BEGIN otherwise. It
+// returns the transaction's *gorm.DB and the function that undoes the attempt.
+func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nested, readOnly bool) (*gorm.DB, func() error, error) {
+	tx := db.underlying.WithContext(ctx)
+
+	if nested {
+		spName := fmt.Sprintf("sp_%d", new(maphash.Hash).Sum64())
+		tx = tx.SavePoint(spName)
+		if tx.Error != nil {
+			return nil, nil, wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
+		}
+		return tx, func() error { return tx.RollbackTo(spName).Error }, nil
+	}
+
+	sqlTxOpts := &sql.TxOptions{
+		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
+		ReadOnly:  readOnly,
+	}
+	if db.dbName == DBNameSQLite {
+		// The SQLite driver accepts these and then ignores them: isolation is
+		// always serializable there, and read-only is enforced with query_only
+		// instead (see runHandler).
+		sqlTxOpts = &sql.TxOptions{}
+	}
+	tx = tx.Begin(sqlTxOpts)
+	if tx.Error != nil {
+		return nil, nil, wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
+	}
+	return tx, func() error {
+		// Clear query_only before the connection goes back to the pool: the
+		// pragma belongs to the connection, not to the transaction.
+		resetErr := db.endSQLiteReadOnly(ctx, op, tx, readOnly)
+		return stderrors.Join(tx.Rollback().Error, resetErr)
+	}, nil
+}
+
+// runHandler prepares the transaction (DEFERRABLE, SQLite read-only), records
+// its start time, and runs the handler on the transaction-scoped handle.
 //
-// The two option sets are not interchangeable, which is why they are separate
-// parameters. txOpts is the per-call set resolved by [DB.DoTx] and describes
-// *this transaction*: its isolation level is what tells applyDeferrable whether
-// to emit SET TRANSACTION. handleOpts is the construction set, and is what the
-// handler's handle carries, so a retry limit or a field mask chosen for the unit
-// of work does not leak into every statement inside it.
-func runHandler(ctx context.Context, tx *gorm.DB, dbName DBName, op errors.Op, txOpts, handleOpts options, handler TxHandler, sqlTxOpts *sql.TxOptions) error {
-	if err := applyDeferrable(ctx, op, tx, dbName, txOpts); err != nil {
-		return err
+// The start time is read from NowFunc, the process clock, rather than from the
+// database: it costs no round trip and is the same on both dialects (spec §4.4).
+// A nested transaction keeps the outer transaction's configuration.
+func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts options, beginReadOnly bool, handler TxHandler) error {
+	cfg := db.tx
+	if cfg == nil {
+		if err := applyDeferrable(ctx, op, tx, db.dbName, opts); err != nil {
+			return err
+		}
+		if beginReadOnly && db.dbName == DBNameSQLite {
+			if err := tx.Exec("PRAGMA query_only = ON").Error; err != nil {
+				return wrapErrorIfNotNil(ctx, op, db.dbName, err)
+			}
+		}
+		cfg = &txConfig{txStartTime: tx.NowFunc()}
 	}
-	txTimestamp, err := computeTxTimestamp(ctx, tx, dbName)
-	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, dbName, err)
+	txHandle := newDB(tx, db.dbName, db.opts, cfg)
+	return wrapErrorIfNotNil(ctx, op, db.dbName, handler(ctx, txHandle))
+}
+
+// endSQLiteReadOnly clears query_only before COMMIT or ROLLBACK. The pragma is a
+// property of the connection, not of the transaction, so leaving it set would
+// make the pooled connection read-only for its next user. PRAGMA is not
+// transactional in SQLite, so it runs while the transaction is still open.
+func (db *DB) endSQLiteReadOnly(ctx context.Context, op errors.Op, tx *gorm.DB, readOnly bool) error {
+	if !readOnly || db.dbName != DBNameSQLite {
+		return nil
 	}
-	txHandle := newDB(tx, dbName, handleOpts, &txConfig{
-		txStartTime: txTimestamp,
-		readOnly:    sqlTxOpts.ReadOnly,
-	})
-	err = handler(ctx, txHandle, txHandle)
-	return wrapErrorIfNotNil(ctx, op, dbName, err)
+	return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Exec("PRAGMA query_only = OFF").Error)
 }
 
 // newRollbackFailure reports two failures as one error: cause, which ended the
 // transaction, and rbErr, the rollback that was supposed to undo it and did not.
 //
-// Both meanings stay readable, and the shape is what makes that work with the
-// code predicates of [errors]. The two errors are joined, so errors.Is finds
-// either of them; the join is wrapped in a node carrying CodeFailedRollback, so
-// [errors.IsFailedRollback] answers on the outermost node while hasCode, which
-// recurses through Wrapped, still reaches cause and reads its code one step
-// down. cause must come first in the join: hasCode stops at the first *Error the
-// tree yields, so the other order would hide it.
+// The two are joined, so errors.Is finds either; the join is wrapped in a node
+// carrying CodeFailedRollback, so [errors.IsFailedRollback] answers on the
+// outermost node while the other predicates still reach cause one step down.
+// cause must come first in the join.
 //
-// The unit of work stays retryable on the strength of cause alone — a lost
-// compare-and-swap is still a lost compare-and-swap, and the failed rollback is
-// nearly always a connection that died, taking the server-side transaction with
-// it. A caller who would rather not replay a transaction whose undo is
-// unconfirmed says so with [WithRetryable], which sees this error and can refuse
-// it.
+// The unit of work stays retryable on the strength of cause alone: a failed
+// rollback is nearly always a connection that died, taking the server-side
+// transaction with it. A caller who would rather not replay it says so with
+// [WithRetryable].
 func newRollbackFailure(ctx context.Context, op errors.Op, cause, rbErr error) error {
 	return errors.Wrap(ctx, op, stderrors.Join(cause, rbErr),
 		errors.WithCode(errors.CodeFailedRollback),
@@ -261,48 +316,35 @@ func newRollbackFailure(ctx context.Context, op errors.Op, cause, rbErr error) e
 //
 // A transaction that is already finished is not a failed rollback: database/sql
 // rolls a transaction back itself when its context is cancelled, so the layer's
-// own ROLLBACK then arrives at a closed transaction and returns sql.ErrTxDone.
-// Reporting that as a rollback failure would turn every cancelled transaction
-// into a false alarm about an indeterminate connection.
+// own ROLLBACK then returns sql.ErrTxDone.
 func isRollbackFailure(err error) bool {
 	return err != nil &&
 		!stderrors.Is(err, sql.ErrTxDone) &&
 		!stderrors.Is(err, gorm.ErrInvalidTransaction)
 }
 
-// logRollbackFailure reports a rollback that itself failed.
-//
-// A failed rollback is the event that leaves the connection in an indeterminate
-// state, so it is logged even though it is also joined onto the returned error:
-// the caller acts on the handler's error, while an operator needs to see this
-// one.
+// logRollbackFailure reports a rollback that itself failed. It is logged even
+// though it is also returned: the caller acts on the handler's error, while an
+// operator needs to see this one.
 func (db *DB) logRollbackFailure(ctx context.Context, err error) {
 	if err == nil {
 		return
 	}
-	db.opts.withLogger.ErrorContext(ctx, LogMsgRollbackFailed,
-		logAttrError, err.Error())
+	db.opts.withLogger.ErrorContext(ctx, LogMsgRollbackFailed, logAttrError, err.Error())
 }
 
 // checkTxOptionsSupport refuses transaction options the active dialect cannot
 // honour, rather than letting them be accepted and ignored.
 //
-// SQLite is the case that matters: its driver accepts every sql.IsolationLevel
-// and every ReadOnly setting without complaint while implementing only its own
-// serializable behaviour, so a silently-dropped level would leave a caller
-// believing a guarantee was in force. §1 requires such a capability gap to fail
-// at call time.
-//
-// [WithReadOnly] is deliberately absent here: the layer enforces it itself
-// (see [DB.checkWritable]), so it is honoured on every dialect.
+// SQLite's driver accepts every sql.IsolationLevel while implementing only its
+// own serializable behaviour, so a silently dropped level would leave a caller
+// believing a guarantee was in force.
 func (db *DB) checkTxOptionsSupport(ctx context.Context, op errors.Op, opts options) error {
 	switch db.dbName {
 	case DBNamePostgres:
 		return nil
 	case DBNameSQLite:
 		switch opts.withTxIsolation {
-		// SQLite serializes writers with a database-level lock, so these two are
-		// the levels it genuinely provides.
 		case IsolationDefault, IsolationSerializable:
 			return nil
 		default:
@@ -311,17 +353,13 @@ func (db *DB) checkTxOptionsSupport(ctx context.Context, op errors.Op, opts opti
 				opts.withTxIsolation, db.dbName)
 		}
 	default:
-		return errors.New(ctx, op, errors.CodeInternal,
-			"unsupported database name: %q", db.dbName)
+		return errors.New(ctx, op, errors.CodeInternal, "unsupported database name: %q", db.dbName)
 	}
 }
 
 // applyDeferrable emits SET TRANSACTION for [IsolationReadOnlyDeferrable].
-//
-// database/sql cannot express DEFERRABLE: sql.TxOptions carries an isolation
-// level and a read-only flag and nothing else. PostgreSQL accepts the missing
-// half as a statement, which must precede every query of the transaction — which
-// is exactly where this runs.
+// database/sql cannot express DEFERRABLE, and PostgreSQL requires it before the
+// transaction's first query, which is where this runs.
 func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dbName DBName, opts options) error {
 	if opts.withTxIsolation != IsolationReadOnlyDeferrable || dbName != DBNamePostgres {
 		return nil
@@ -330,55 +368,13 @@ func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dbName DBNa
 	return wrapErrorIfNotNil(ctx, op, dbName, res.Error)
 }
 
-// computeTxTimestamp returns the instant every row written in this transaction
-// carries as its create and update time (Dev notes §1).
-//
-// It runs on the transaction's own handle, which is what makes the PostgreSQL
-// branch meaningful: CURRENT_TIMESTAMP returns the transaction's start time
-// inside a transaction and the statement time outside one, so asking a different
-// pooled connection would return neither.
-//
-// SQLite has no transaction-start clock at all — CURRENT_TIMESTAMP there is the
-// statement time — so the layer supplies one from NowFunc, taken once per
-// transaction.
-func computeTxTimestamp(ctx context.Context, tx *gorm.DB, dbName DBName) (time.Time, error) {
-	const op errors.Op = "dbv2.computeTxTimestamp"
-
-	switch dbName {
-	case DBNameSQLite:
-		return tx.NowFunc(), nil
-	case DBNamePostgres:
-		var now time.Time
-		res := tx.WithContext(ctx).Raw("SELECT CURRENT_TIMESTAMP").Scan(&now)
-		if res.Error != nil {
-			return time.Time{}, wrapErrorIfNotNil(ctx, op, dbName, res.Error)
-		}
-		return now, nil
-	default:
-		return time.Time{}, errors.New(ctx, op, errors.CodeInternal,
-			"unsupported database name: %q", dbName)
-	}
-}
-
 // txConfig is what a transaction knows about itself and a connection does not.
 //
-// Neither value is an option. An option is something a caller may omit and the
-// layer may default; a transaction always has a start time and always is or is
-// not read-only, so both are required fields set once, by [DB.runInTx], on the
-// handle it hands the handler.
-//
-// The handle carries it as a pointer, so its presence answers [DB.IsTx] and the
-// two cannot disagree — there is no state in which a handle reports a transaction
-// but has no start time to give [DB.Now], which is the mistake a separate boolean
-// would make expressible.
+// The handle carries it as a pointer, so its presence answers [DB.IsTx]: there is
+// no state in which a handle reports a transaction but has no start time to give
+// [DB.Now].
 type txConfig struct {
-	// txStartTime is the instant every row written in this transaction carries as
-	// its create and update time, so one unit of work produces one timestamp
-	// (Dev notes §1).
+	// txStartTime is read from NowFunc immediately after BEGIN, and is the time
+	// every row written in this transaction carries (spec §4.4).
 	txStartTime time.Time
-
-	// readOnly reports whether the transaction was opened read-only. The layer
-	// enforces it itself rather than trusting the driver, so the guarantee holds
-	// on every dialect (see [DB.checkWritable]).
-	readOnly bool
 }

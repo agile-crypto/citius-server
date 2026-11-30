@@ -335,7 +335,7 @@ func TestWrapError_ContextDeadlineExceeded(t *testing.T) {
 func TestDefaultRetryable_RetriesConflicts(t *testing.T) {
 	for _, code := range []errors.Code{
 		errors.CodeStaleVersion, errors.CodeSerializationFailure,
-		errors.CodeDeadlock, errors.CodeTicketAlreadyRedeemed,
+		errors.CodeDeadlock,
 	} {
 		require.True(t, defaultRetryable(errWith(code)), "code %d must be retryable", code)
 	}
