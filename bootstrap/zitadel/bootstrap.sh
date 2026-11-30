@@ -487,7 +487,7 @@ emit_env() {
     echo
     echo "# --- Citius client connection (used by integration tests) ---"
     echo "export CITIUS_ADDR=${citius_addr}"
-    [[ -n "$citius_tls_ca" ]]          && echo "export CITIUS_TLS_CA=${citius_tls_ca}"
+    [[ -n "$citius_tls_ca" ]]          && echo "export CITIUS_TLS_CA='${citius_tls_ca}'"
     [[ -n "$citius_tls_server_name" ]] && echo "export CITIUS_TLS_SERVER_NAME=${citius_tls_server_name}"
     echo
     echo "# --- Service-user credentials (integration tests / smoke) ---"
