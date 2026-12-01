@@ -1,4 +1,4 @@
-# `internal/dbv2` — Persistent Storage Layer Specification (v3)
+# `internal/db` — Persistent Storage Layer Specification (v3)
 
 The implementation contract for the citius-server storage layer: a **thin** layer
 over GORM that owns the connection, the transaction and the failure classification,
@@ -34,7 +34,7 @@ of `KeyRepository.AddVersion` (branch `benchmark/comparing-with-raw-gorm`) put t
 wrapper's cost at about 7 µs of CPU and one extra round trip per transaction. The
 cost was acceptable; the maintenance of a second CRUD API over GORM was not.
 
-**Import policy.** `internal/dbv2` may import `internal/errors`, the stdlib,
+**Import policy.** `internal/db` may import `internal/errors`, the stdlib,
 `gorm.io/*`, the two GORM drivers, `mattn/go-sqlite3` (error classification only,
 §5) and a migration library (§7). It must not import any domain package (`key`,
 `policy`, `provider`, `service`, `app`, `template`, `storage`).
@@ -80,7 +80,7 @@ type Handle interface {
     Now(ctx context.Context) (time.Time, error)
 
     // Dialect reports the active dialect, for the portability rules of §5.2.
-    Dialect() DBName
+    Dialect() Dialect
 }
 
 type TxHandler func(ctx context.Context, tx Handle) error
@@ -99,7 +99,7 @@ the transaction boundary.
 
 | Element | Role |
 |---|---|
-| `Open(ctx, dbName, dsn, opt...)` | Build the dialector, configure it (§3.2), open, ping. Returns a live `*DB` or an error. |
+| `Open(ctx, dialect, dsn, opt...)` | Build the dialector, configure it (§3.2), open, ping. Returns a live `*DB` or an error. |
 | `New(ctx, dialector, opt...)` | As `Open`, with a caller-built dialector (tests, custom drivers). |
 | `Ping(ctx)` | A real round trip under the breaker, for health checks. |
 | `Close()` | Release the pool, and on SQLite the file lock. |
@@ -451,7 +451,7 @@ Seeding of reference rows is an ordinary migration using
 ## 9. Testing
 
 - **Layer tests** run on SQLite always, and on PostgreSQL in CI (`POSTGRES=1`,
-  container from `internal/dbv2/test/postgres.sh`). Both are required in CI.
+  container from `internal/db/test/postgres.sh`). Both are required in CI.
 - **Repository tests** run against both dialects, through the real layer. There is
   no mock of the layer: `*gorm.DB` is not mockable usefully, and SQLite makes a
   real database cheap.

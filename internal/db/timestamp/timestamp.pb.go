@@ -76,7 +76,7 @@ const file_server_timestamp_timestamp_proto_rawDesc = "" +
 	"\n" +
 	" server/timestamp/timestamp.proto\x12\x11caas.timestamp.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"E\n" +
 	"\tTimestamp\x128\n" +
-	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestampBIZGgithub.com/agile-crypto/citius-server/internal/dbv2/timestamp;timestampb\x06proto3"
+	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestampBGZEgithub.com/agile-crypto/citius-server/internal/db/timestamp;timestampb\x06proto3"
 
 var (
 	file_server_timestamp_timestamp_proto_rawDescOnce sync.Once

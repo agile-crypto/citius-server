@@ -1,4 +1,4 @@
-// Package dbv2 is the thin storage layer of citius-server.
+// Package db is the thin storage layer of citius-server.
 //
 // It owns the connection, the transaction boundary and the meaning of errors,
 // and hands repositories the *gorm.DB for everything else. The implementation
@@ -17,33 +17,33 @@
 //
 // # Quick start
 //
-//	db, err := dbv2.Open(ctx, dbv2.DBNamePostgres, dsn,
-//	    dbv2.WithMaxOpenConns(25),
-//	    dbv2.WithConnMaxLifetime(30*time.Minute),
+//	db, err := db.Open(ctx, db.DialectPostgres, dsn,
+//	    db.WithMaxOpenConns(25),
+//	    db.WithConnMaxLifetime(30*time.Minute),
 //	)
 //	if err != nil { ... }
 //	defer db.Close()
 //
-//	// A repository depends on dbv2.Handle and uses GORM inside Execute:
+//	// A repository depends on db.Handle and uses GORM inside Execute:
 //	err = h.Execute(ctx, func(tx *gorm.DB) error {
 //	    return tx.Create(&row).Error
 //	})
 //
 //	// A unit of work, retried on serialization failures and lost version races:
-//	err = db.DoTx(ctx, func(ctx context.Context, tx dbv2.Handle) error {
+//	err = db.DoTx(ctx, func(ctx context.Context, tx db.Handle) error {
 //	    now, _ := tx.Now(ctx)
 //	    return tx.Execute(ctx, func(g *gorm.DB) error {
 //	        res := g.Model(&keyRow{}).
 //	            Where("key_id = ? AND row_version = ?", id, observed).
 //	            Updates(map[string]any{"row_version": observed + 1, "update_time": now})
-//	        return dbv2.CheckRows(ctx, res, true)
+//	        return db.CheckRows(ctx, res, true)
 //	    })
-//	}, dbv2.WithBackoff(dbv2.ExpBackoff{}))
+//	}, db.WithBackoff(db.ExpBackoff{}))
 //
 // # Import policy
 //
-// dbv2 may import internal/errors, the stdlib, gorm.io/* and the two GORM
+// db may import internal/errors, the stdlib, gorm.io/* and the two GORM
 // drivers. mattn/go-sqlite3 is named in errors.go only, to read SQLite result
 // codes. It must NOT import any domain package (key, policy, provider, service,
 // app, template, storage).
-package dbv2
+package db

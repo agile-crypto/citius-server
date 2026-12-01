@@ -1,4 +1,4 @@
-package dbv2
+package db
 
 import (
 	"context"
@@ -11,46 +11,46 @@ import (
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
-const unknownDBType = "unknown"
+const unknownDialect = "unknown"
 
-// DBName is the database dialect in use. It selects dialect-specific behaviour
+// Dialect is the database dialect in use. It selects dialect-specific behaviour
 // (error vocabulary, isolation support, read-only enforcement).
-type DBName int
+type Dialect int
 
 const (
-	DBNameUnknown  DBName = iota
-	DBNamePostgres        // PostgreSQL
-	DBNameSQLite          // SQLite
+	DialectUnknown  Dialect = iota
+	DialectPostgres         // PostgreSQL
+	DialectSQLite           // SQLite
 )
 
-var DBNameStrings = map[DBName]string{
-	DBNameUnknown:  unknownDBType,
-	DBNamePostgres: postgres.Dialector{}.Name(),
-	DBNameSQLite:   sqlite.Dialector{}.Name(),
+var DialectStrings = map[Dialect]string{
+	DialectUnknown:  unknownDialect,
+	DialectPostgres: postgres.Dialector{}.Name(),
+	DialectSQLite:   sqlite.Dialector{}.Name(),
 }
 
-var DBNameValues = func() map[string]DBName {
-	m := make(map[string]DBName, len(DBNameStrings))
-	for k, v := range DBNameStrings {
+var DialectValues = func() map[string]Dialect {
+	m := make(map[string]Dialect, len(DialectStrings))
+	for k, v := range DialectStrings {
 		m[v] = k
 	}
 	return m
 }()
 
 // String returns the dialect name, or "unknown" if the name is not recognized.
-func (dbType DBName) String() string {
-	if s, ok := DBNameStrings[dbType]; ok {
+func (d Dialect) String() string {
+	if s, ok := DialectStrings[d]; ok {
 		return s
 	}
-	return unknownDBType
+	return unknownDialect
 }
 
-// ReadDBName returns the DBName for a GORM dialector name, or DBNameUnknown.
-func ReadDBName(s string) DBName {
-	if dbType, ok := DBNameValues[s]; ok {
-		return dbType
+// ReadDialect returns the Dialect for a GORM dialector name, or DialectUnknown.
+func ReadDialect(s string) Dialect {
+	if d, ok := DialectValues[s]; ok {
+		return d
 	}
-	return DBNameUnknown
+	return DialectUnknown
 }
 
 // DB owns the connection pool and implements [Handle].
@@ -65,8 +65,8 @@ func ReadDBName(s string) DBName {
 type DB struct {
 	// underlying is the pool, or the transaction on a transaction-scoped handle.
 	underlying *gorm.DB
-	// dbName is the active dialect.
-	dbName DBName
+	// dialect is the active dialect.
+	dialect Dialect
 	// opts is resolved once at construction and immutable after.
 	opts options
 	// tx is non-nil exactly on a transaction-scoped handle.
@@ -75,10 +75,10 @@ type DB struct {
 
 // Open opens a database connection and returns a ready [DB].
 //
-// If dbName is [DBNamePostgres], dsn must be a PostgreSQL connection string. If
-// dbName is [DBNameSQLite], dsn must be a SQLite file DSN.
+// If dialect is [DialectPostgres], dsn must be a PostgreSQL connection string. If
+// dialect is [DialectSQLite], dsn must be a SQLite file DSN.
 //
-// It behaves as [New] but builds the dialector from dbName and dsn.
+// It behaves as [New] but builds the dialector from dialect and dsn.
 //
 // Available options:
 //   - [WithMaxOpenConns], [WithMaxIdleConns], [WithConnMaxLifetime] — pool.
@@ -87,12 +87,12 @@ type DB struct {
 //   - [WithSlowQueryThreshold] — Warn-level logging above this duration.
 //   - [WithDebug]              — verbose per-statement logging.
 //   - [WithQueryTimeout]       — default per-call deadline.
-func Open(ctx context.Context, dbName DBName, dsn string, opt ...Option) (*DB, error) {
-	const op errors.Op = "dbv2.Open"
-	switch dbName {
-	case DBNamePostgres:
+func Open(ctx context.Context, dialect Dialect, dsn string, opt ...Option) (*DB, error) {
+	const op errors.Op = "db.Open"
+	switch dialect {
+	case DialectPostgres:
 		return New(ctx, postgres.New(postgres.Config{DSN: dsn}), opt...)
-	case DBNameSQLite:
+	case DialectSQLite:
 		return New(ctx, sqlite.New(sqlite.Config{DSN: dsn}), opt...)
 	default:
 		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "unsupported database name")
@@ -107,13 +107,13 @@ func Open(ctx context.Context, dbName DBName, dsn string, opt ...Option) (*DB, e
 //
 // Available options: as [Open].
 func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, error) {
-	const op errors.Op = "dbv2.New"
+	const op errors.Op = "db.New"
 
 	if dialector == nil {
 		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "dialector must not be nil")
 	}
-	dbName := ReadDBName(dialector.Name())
-	if dbName == DBNameUnknown {
+	dialect := ReadDialect(dialector.Name())
+	if dialect == DialectUnknown {
 		return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
 			"unsupported dialector name %q", dialector.Name())
 	}
@@ -137,12 +137,12 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// once enabled it cannot be turned off per call.
 	})
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, dbName, err)
+		return nil, wrapErrorIfNotNil(ctx, op, dialect, err)
 	}
 
 	sqlDB, err := gormDB.DB()
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, dbName, err)
+		return nil, wrapErrorIfNotNil(ctx, op, dialect, err)
 	}
 	if opts.withMaxOpenConns > 0 {
 		sqlDB.SetMaxOpenConns(opts.withMaxOpenConns)
@@ -154,7 +154,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		sqlDB.SetConnMaxLifetime(opts.withConnMaxLifetime)
 	}
 
-	db := newDB(gormDB, dbName, opts, nil)
+	db := newDB(gormDB, dialect, opts, nil)
 
 	if err := db.Ping(ctx); err != nil {
 		_ = db.Close()
@@ -165,8 +165,8 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 
 // newDB wraps an existing GORM handle without opening a connection or touching
 // pool configuration. It is the constructor of transaction-scoped handles.
-func newDB(gormDB *gorm.DB, dbName DBName, opts options, tx *txConfig) *DB {
-	return &DB{underlying: gormDB, dbName: dbName, opts: opts, tx: tx}
+func newDB(gormDB *gorm.DB, dialect Dialect, opts options, tx *txConfig) *DB {
+	return &DB{underlying: gormDB, dialect: dialect, opts: opts, tx: tx}
 }
 
 // Ping verifies that the database is reachable with a real round trip, under the
@@ -175,33 +175,33 @@ func newDB(gormDB *gorm.DB, dbName DBName, opts options, tx *txConfig) *DB {
 // Available options:
 //   - [WithQueryTimeout] — bound the round trip.
 func (db *DB) Ping(ctx context.Context, opt ...Option) error {
-	const op errors.Op = "dbv2.(DB).Ping"
+	const op errors.Op = "db.(DB).Ping"
 
 	opts := getOptsFrom(db.opts, opt...)
 	return db.guard(ctx, op, opts, func(ctx context.Context) error {
 		sqlDB, err := db.underlying.DB()
 		if err != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
+			return wrapErrorIfNotNil(ctx, op, db.dialect, err)
 		}
-		return wrapErrorIfNotNil(ctx, op, db.dbName, sqlDB.PingContext(ctx))
+		return wrapErrorIfNotNil(ctx, op, db.dialect, sqlDB.PingContext(ctx))
 	})
 }
 
 // Close releases all pooled connections.
 func (db *DB) Close() error {
-	const op errors.Op = "dbv2.(DB).Close"
+	const op errors.Op = "db.(DB).Close"
 	ctx := context.Background()
 
 	sqlDB, err := db.underlying.DB()
 	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, db.dbName, err)
+		return wrapErrorIfNotNil(ctx, op, db.dialect, err)
 	}
-	return wrapErrorIfNotNil(ctx, op, db.dbName, sqlDB.Close())
+	return wrapErrorIfNotNil(ctx, op, db.dialect, sqlDB.Close())
 }
 
 // Execute implements [Handle.Execute].
 func (db *DB) Execute(ctx context.Context, fn func(tx *gorm.DB) error, opt ...Option) error {
-	const op errors.Op = "dbv2.(DB).Execute"
+	const op errors.Op = "db.(DB).Execute"
 
 	if fn == nil {
 		return errors.New(ctx, op, errors.CodeInvalidArgument, "fn must not be nil")
@@ -209,7 +209,7 @@ func (db *DB) Execute(ctx context.Context, fn func(tx *gorm.DB) error, opt ...Op
 	opts := getOptsFrom(db.opts, opt...)
 
 	return db.guard(ctx, op, opts, func(ctx context.Context) error {
-		return wrapErrorIfNotNil(ctx, op, db.dbName, fn(db.underlying.WithContext(ctx)))
+		return wrapErrorIfNotNil(ctx, op, db.dialect, fn(db.underlying.WithContext(ctx)))
 	})
 }
 
@@ -217,13 +217,13 @@ func (db *DB) Execute(ctx context.Context, fn func(tx *gorm.DB) error, opt ...Op
 func (db *DB) IsTx() bool { return db.tx != nil }
 
 // Dialect implements [Handle.Dialect].
-func (db *DB) Dialect() DBName { return db.dbName }
+func (db *DB) Dialect() Dialect { return db.dialect }
 
 // Now implements [Handle.Now]: the transaction's start time on a
 // transaction-scoped handle, the current time otherwise. Both are UTC and come
 // from the process clock.
 func (db *DB) Now(ctx context.Context) (time.Time, error) {
-	const op errors.Op = "dbv2.(DB).Now"
+	const op errors.Op = "db.(DB).Now"
 	if db.tx == nil {
 		return db.underlying.NowFunc(), nil
 	}

@@ -100,14 +100,14 @@ buf generate
 echo -e "${YELLOW}Injecting go tags for storage protos in $GO_OUT...${NC}"
 protoc-go-inject-tag -input "$GO_OUT/server/store/*.pb.go" 
 
-echo -e "Moving timestamp.pb.go to internal/dbv2/timestamp..."
-mv "$GO_OUT/server/timestamp/timestamp.pb.go" "$PROJECT_ROOT/internal/dbv2/timestamp/"
+echo -e "Moving timestamp.pb.go to internal/db/timestamp..."
+mv "$GO_OUT/server/timestamp/timestamp.pb.go" "$PROJECT_ROOT/internal/db/timestamp/"
 
 echo -e "\n${GREEN}Build completed successfully!${NC}\n"
 echo -e "${YELLOW}Generated files:${NC}"
 echo "  Go code: $GO_OUT"
 echo "  OpenAPI: $OPENAPI_OUT"
-echo "  Timestamp wrapper: $GO_OUT/internal/dbv2/timestamp/"
+echo "  Timestamp wrapper: $GO_OUT/internal/db/timestamp/"
 
 # Check if OpenAPI spec was generated
 if [ -f "$OPENAPI_OUT/caas.swagger.json" ]; then

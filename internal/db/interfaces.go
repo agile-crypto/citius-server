@@ -1,4 +1,4 @@
-package dbv2
+package db
 
 import (
 	"context"
@@ -56,7 +56,7 @@ type Handle interface {
 	Now(ctx context.Context) (time.Time, error)
 
 	// Dialect reports the active dialect, for the portability rules of spec §5.2.
-	Dialect() DBName
+	Dialect() Dialect
 }
 
 var _ Handle = (*DB)(nil)

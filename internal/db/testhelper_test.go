@@ -1,6 +1,6 @@
-package dbv2
+package db
 
-// Test helpers for the dbv2 package.
+// Test helpers for the db package.
 //
 // Every test file in this package may use these directly; they compile only under
 // `go test`.
@@ -46,7 +46,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/core"
-	testhelper "github.com/agile-crypto/citius-server/internal/dbv2/test"
+	testhelper "github.com/agile-crypto/citius-server/internal/db/test"
 )
 
 // ---------------------------------------------------------------------------
@@ -54,7 +54,7 @@ import (
 // ---------------------------------------------------------------------------
 
 // User is a GORM model used exclusively by tests, wrapping the proto in
-// internal/dbv2/test. Its primary key is a prefixed ULID (e.g. "usr_01HX…") set by
+// internal/db/test. Its primary key is a prefixed ULID (e.g. "usr_01HX…") set by
 // the caller, and it carries a version column so optimistic-locking options can
 // be exercised.
 type User struct {
@@ -73,7 +73,7 @@ func (u *User) VetForWrite(_ context.Context, _ core.WriteOp) error {
 	return nil
 }
 
-// Wraps the proto in internal/dbv2/test. Its primary key is a UINT.
+// Wraps the proto in internal/db/test. Its primary key is a UINT.
 type UserMetadata struct {
 	*testhelper.UserMetadata
 }
@@ -150,7 +150,7 @@ func testDBPath(t *testing.T, label string) string {
 func openTestDB(t *testing.T, label string, opt ...Option) (*DB, *gorm.DB) {
 	t.Helper()
 
-	db, err := Open(context.Background(), DBNameSQLite, testDBPath(t, label), opt...)
+	db, err := Open(context.Background(), DialectSQLite, testDBPath(t, label), opt...)
 	if err != nil {
 		t.Fatalf("openTestDB(%q): open: %v", label, err)
 	}
@@ -247,7 +247,7 @@ func setupPostgresDB(t *testing.T, opt ...Option) (*DB, *gorm.DB) {
 		t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
 	}
 
-	db, err := Open(context.Background(), DBNamePostgres, postgresDSN(), opt...)
+	db, err := Open(context.Background(), DialectPostgres, postgresDSN(), opt...)
 	if err != nil {
 		t.Fatalf("setupPostgresDB: open %s: %v", postgresDSN(), err)
 	}
@@ -442,12 +442,12 @@ func provokeSQLiteBusy(t *testing.T) error {
 	ctx := context.Background()
 	dsn := "file:" + testDBPath(t, "busy") + "?_busy_timeout=0&_txlock=immediate"
 
-	holder, err := Open(ctx, DBNameSQLite, dsn)
+	holder, err := Open(ctx, DialectSQLite, dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = holder.Close() })
 	require.NoError(t, holder.underlying.AutoMigrate(&Role{}))
 
-	other, err := Open(ctx, DBNameSQLite, dsn)
+	other, err := Open(ctx, DialectSQLite, dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = other.Close() })
 

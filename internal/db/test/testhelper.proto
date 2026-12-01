@@ -4,7 +4,7 @@ package caas.db.test.helper.v1;
 
 import "timestamp/timestamp.proto";
 
-option go_package = "github.ibm.com/citius/citius-server/internal/dbv2/testhelper;testhelper";
+option go_package = "github.ibm.com/citius/citius-server/internal/db/testhelper;testhelper";
 
 message User {
     // @gotags: gorm:"primaryKey;not null" 

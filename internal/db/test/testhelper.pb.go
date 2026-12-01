@@ -7,7 +7,7 @@
 package testhelper
 
 import (
-	timestamp "github.com/agile-crypto/citius-server/internal/dbv2/timestamp"
+	timestamp "github.com/agile-crypto/citius-server/internal/db/timestamp"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -380,7 +380,7 @@ const file_testhelper_proto_rawDesc = "" +
 	"\bMetadata\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\tR\x05valueBIZGgithub.ibm.com/citius/citius-server/internal/dbv2/testhelper;testhelperb\x06proto3"
+	"\x05value\x18\x03 \x01(\tR\x05valueBGZEgithub.ibm.com/citius/citius-server/internal/db/testhelper;testhelperb\x06proto3"
 
 var (
 	file_testhelper_proto_rawDescOnce sync.Once

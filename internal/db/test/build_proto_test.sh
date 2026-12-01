@@ -4,7 +4,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PROTO_INCLUDES="${PROJECT_ROOT}/proto/server"
-OUT_DIR="${PROJECT_ROOT}/internal/dbv2/test"
+OUT_DIR="${PROJECT_ROOT}/internal/db/test"
 
 if ! command -v protoc &> /dev/null; then
     echo -e "${RED}Error: protoc not found. Please install Protocol Buffer compiler.${NC}"

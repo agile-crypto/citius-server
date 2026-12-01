@@ -1,4 +1,4 @@
-package dbv2
+package db
 
 import (
 	"context"
@@ -106,7 +106,7 @@ var (
 
 // DoTx implements [Handle.DoTx].
 func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error {
-	const op errors.Op = "dbv2.(DB).DoTx"
+	const op errors.Op = "db.(DB).DoTx"
 
 	if handler == nil {
 		return errors.New(ctx, op, errors.CodeInvalidArgument, "handler must not be nil")
@@ -174,7 +174,7 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 // per-call ones: a retry limit chosen for this unit of work says nothing about
 // an inner DoTx.
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
-	const op errors.Op = "dbv2.(DB).runInTx"
+	const op errors.Op = "db.(DB).runInTx"
 
 	if err := db.checkTxOptionsSupport(ctx, op, opts); err != nil {
 		return err
@@ -218,7 +218,7 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 			return err
 		}
 		if err := tx.Commit().Error; err != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dbName, err)
+			return wrapErrorIfNotNil(ctx, op, db.dialect, err)
 		}
 	}
 	return nil
@@ -233,7 +233,7 @@ func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nest
 		spName := fmt.Sprintf("sp_%d", new(maphash.Hash).Sum64())
 		tx = tx.SavePoint(spName)
 		if tx.Error != nil {
-			return nil, nil, wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
+			return nil, nil, wrapErrorIfNotNil(ctx, op, db.dialect, tx.Error)
 		}
 		return tx, func() error { return tx.RollbackTo(spName).Error }, nil
 	}
@@ -242,7 +242,7 @@ func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nest
 		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
 		ReadOnly:  readOnly,
 	}
-	if db.dbName == DBNameSQLite {
+	if db.dialect == DialectSQLite {
 		// The SQLite driver accepts these and then ignores them: isolation is
 		// always serializable there, and read-only is enforced with query_only
 		// instead (see runHandler).
@@ -250,7 +250,7 @@ func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nest
 	}
 	tx = tx.Begin(sqlTxOpts)
 	if tx.Error != nil {
-		return nil, nil, wrapErrorIfNotNil(ctx, op, db.dbName, tx.Error)
+		return nil, nil, wrapErrorIfNotNil(ctx, op, db.dialect, tx.Error)
 	}
 	return tx, func() error {
 		// Clear query_only before the connection goes back to the pool: the
@@ -269,18 +269,18 @@ func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nest
 func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts options, beginReadOnly bool, handler TxHandler) error {
 	cfg := db.tx
 	if cfg == nil {
-		if err := applyDeferrable(ctx, op, tx, db.dbName, opts); err != nil {
+		if err := applyDeferrable(ctx, op, tx, db.dialect, opts); err != nil {
 			return err
 		}
-		if beginReadOnly && db.dbName == DBNameSQLite {
+		if beginReadOnly && db.dialect == DialectSQLite {
 			if err := tx.Exec("PRAGMA query_only = ON").Error; err != nil {
-				return wrapErrorIfNotNil(ctx, op, db.dbName, err)
+				return wrapErrorIfNotNil(ctx, op, db.dialect, err)
 			}
 		}
 		cfg = &txConfig{txStartTime: tx.NowFunc()}
 	}
-	txHandle := newDB(tx, db.dbName, db.opts, cfg)
-	return wrapErrorIfNotNil(ctx, op, db.dbName, handler(ctx, txHandle))
+	txHandle := newDB(tx, db.dialect, db.opts, cfg)
+	return wrapErrorIfNotNil(ctx, op, db.dialect, handler(ctx, txHandle))
 }
 
 // endSQLiteReadOnly clears query_only before COMMIT or ROLLBACK. The pragma is a
@@ -288,10 +288,10 @@ func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts op
 // make the pooled connection read-only for its next user. PRAGMA is not
 // transactional in SQLite, so it runs while the transaction is still open.
 func (db *DB) endSQLiteReadOnly(ctx context.Context, op errors.Op, tx *gorm.DB, readOnly bool) error {
-	if !readOnly || db.dbName != DBNameSQLite {
+	if !readOnly || db.dialect != DialectSQLite {
 		return nil
 	}
-	return wrapErrorIfNotNil(ctx, op, db.dbName, tx.Exec("PRAGMA query_only = OFF").Error)
+	return wrapErrorIfNotNil(ctx, op, db.dialect, tx.Exec("PRAGMA query_only = OFF").Error)
 }
 
 // newRollbackFailure reports two failures as one error: cause, which ended the
@@ -340,32 +340,32 @@ func (db *DB) logRollbackFailure(ctx context.Context, err error) {
 // own serializable behaviour, so a silently dropped level would leave a caller
 // believing a guarantee was in force.
 func (db *DB) checkTxOptionsSupport(ctx context.Context, op errors.Op, opts options) error {
-	switch db.dbName {
-	case DBNamePostgres:
+	switch db.dialect {
+	case DialectPostgres:
 		return nil
-	case DBNameSQLite:
+	case DialectSQLite:
 		switch opts.withTxIsolation {
 		case IsolationDefault, IsolationSerializable:
 			return nil
 		default:
 			return errors.New(ctx, op, errors.CodeNotImplemented,
 				"isolation level %d is not supported by dialect %q",
-				opts.withTxIsolation, db.dbName)
+				opts.withTxIsolation, db.dialect)
 		}
 	default:
-		return errors.New(ctx, op, errors.CodeInternal, "unsupported database name: %q", db.dbName)
+		return errors.New(ctx, op, errors.CodeInternal, "unsupported database name: %q", db.dialect)
 	}
 }
 
 // applyDeferrable emits SET TRANSACTION for [IsolationReadOnlyDeferrable].
 // database/sql cannot express DEFERRABLE, and PostgreSQL requires it before the
 // transaction's first query, which is where this runs.
-func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dbName DBName, opts options) error {
-	if opts.withTxIsolation != IsolationReadOnlyDeferrable || dbName != DBNamePostgres {
+func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dialect Dialect, opts options) error {
+	if opts.withTxIsolation != IsolationReadOnlyDeferrable || dialect != DialectPostgres {
 		return nil
 	}
 	res := tx.Exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
-	return wrapErrorIfNotNil(ctx, op, dbName, res.Error)
+	return wrapErrorIfNotNil(ctx, op, dialect, res.Error)
 }
 
 // txConfig is what a transaction knows about itself and a connection does not.

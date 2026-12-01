@@ -3,7 +3,7 @@ package key
 import (
 	"context"
 
-	db "github.com/agile-crypto/citius-server/internal/dbv2"
+	"github.com/agile-crypto/citius-server/internal/db"
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 )
 

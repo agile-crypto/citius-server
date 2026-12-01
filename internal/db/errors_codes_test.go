@@ -1,9 +1,9 @@
-package dbv2
+package db
 
 // §2 — Error codes in internal/errors.
 //
 // testcases.md places these in internal/errors/codes_test.go; they live here
-// because the task requires every test to be implemented in the dbv2 package.
+// because the task requires every test to be implemented in the db package.
 // Nothing is lost by the move: every element under test (the Code constants, the
 // predicates, GRPCCode) is exported, and this is the package that depends on the
 // meanings being distinct.
@@ -53,12 +53,12 @@ var allCodes = []struct {
 
 // errWith builds an *errors.Error carrying code, the shape every predicate reads.
 func errWith(code errors.Code) error {
-	return errors.New(context.TODO(), "dbv2.test", code, "test error")
+	return errors.New(context.TODO(), "db.test", code, "test error")
 }
 
 // wrapTwice wraps err twice, mimicking the Op chain a real call stack produces.
 func wrapTwice(err error) error {
-	return errors.Wrap(context.TODO(), "dbv2.test.outer", errors.Wrap(context.TODO(), "dbv2.test.inner", err))
+	return errors.Wrap(context.TODO(), "db.test.outer", errors.Wrap(context.TODO(), "db.test.inner", err))
 }
 
 // 2.1 — no two Code constants share a value, and the storage codes keep their values (22 and 23 are retired).
@@ -145,7 +145,7 @@ func TestFailedRollback_CarriesBothCodes(t *testing.T) {
 	cause := errWith(errors.CodeStaleVersion)
 	rbErr := stderrors.New("rollback refused")
 
-	err := newRollbackFailure(ctx, "dbv2.test", cause, rbErr)
+	err := newRollbackFailure(ctx, "db.test", cause, rbErr)
 
 	require.True(t, errors.IsFailedRollback(err), "the rollback's own code")
 	require.True(t, errors.IsStaleVersion(err), "the cause's code")

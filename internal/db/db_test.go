@@ -1,4 +1,4 @@
-package dbv2
+package db
 
 // Construction, Execute, DoTx and Now.
 //
@@ -34,7 +34,7 @@ func unreachablePostgres(t *testing.T) gorm.Dialector {
 // retryableErr builds an error the default classifier retries, so a handler can
 // simulate a lost race without provoking a real one.
 func retryableErr() error {
-	return errors.New(context.Background(), "dbv2.test", errors.CodeSerializationFailure,
+	return errors.New(context.Background(), "db.test", errors.CodeSerializationFailure,
 		"simulated serialization failure")
 }
 
@@ -76,7 +76,7 @@ func TestNew_Success(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	require.Equal(t, DBNameSQLite, db.Dialect())
+	require.Equal(t, DialectSQLite, db.Dialect())
 	require.False(t, db.IsTx())
 }
 
@@ -128,15 +128,15 @@ func TestNew_InstallsLogger(t *testing.T) {
 }
 
 type openTarget struct {
-	name   string
-	dbName DBName
-	dsn    func(t *testing.T) string
+	name    string
+	dialect Dialect
+	dsn     func(t *testing.T) string
 }
 
 func openTargets() []openTarget {
 	return []openTarget{
-		{"SQLite", DBNameSQLite, func(t *testing.T) string { return testDBPath(t, "open") }},
-		{"PostgreSQL", DBNamePostgres, func(t *testing.T) string {
+		{"SQLite", DialectSQLite, func(t *testing.T) string { return testDBPath(t, "open") }},
+		{"PostgreSQL", DialectPostgres, func(t *testing.T) string {
 			if !postgresEnabled() {
 				t.Skipf("%s is not 1: skipping PostgreSQL integration test", envPostgres)
 			}
@@ -148,11 +148,11 @@ func openTargets() []openTarget {
 func TestOpen_Success(t *testing.T) {
 	for _, tc := range openTargets() {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(context.Background(), tc.dbName, tc.dsn(t))
+			db, err := Open(context.Background(), tc.dialect, tc.dsn(t))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = db.Close() })
 
-			require.Equal(t, tc.dbName, db.Dialect())
+			require.Equal(t, tc.dialect, db.Dialect())
 			require.NoError(t, db.Ping(context.Background()))
 		})
 	}
@@ -160,17 +160,17 @@ func TestOpen_Success(t *testing.T) {
 
 func TestOpen_InvalidDSN_Fails(t *testing.T) {
 	tests := []struct {
-		name   string
-		dbName DBName
-		dsn    string
+		name    string
+		dialect Dialect
+		dsn     string
 	}{
-		{"SQLite", DBNameSQLite, t.TempDir()}, // a directory: neither openable nor creatable
-		{"PostgreSQL", DBNamePostgres,
+		{"SQLite", DialectSQLite, t.TempDir()}, // a directory: neither openable nor creatable
+		{"PostgreSQL", DialectPostgres,
 			"host=127.0.0.1 port=1 user=nobody password=nobody dbname=nothing sslmode=disable connect_timeout=2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(context.Background(), tc.dbName, tc.dsn)
+			db, err := Open(context.Background(), tc.dialect, tc.dsn)
 			require.Error(t, err)
 			require.Nil(t, db)
 		})
@@ -178,7 +178,7 @@ func TestOpen_InvalidDSN_Fails(t *testing.T) {
 }
 
 func TestOpen_UnknownDBName_InvalidArgument(t *testing.T) {
-	db, err := Open(context.Background(), DBNameUnknown, "whatever")
+	db, err := Open(context.Background(), DialectUnknown, "whatever")
 	require.Error(t, err)
 	require.Nil(t, db)
 	require.True(t, errors.IsInvalidArgument(err), "got %v", err)
@@ -250,7 +250,7 @@ func TestExecute_PreservesDomainCode(t *testing.T) {
 	db, _ := setupDB(t)
 
 	err := db.Execute(ctx, func(*gorm.DB) error {
-		return errors.New(ctx, "dbv2.test", errors.CodePolicyViolation, "denied")
+		return errors.New(ctx, "db.test", errors.CodePolicyViolation, "denied")
 	})
 	require.True(t, errors.IsPolicyViolation(err), "got %v", err)
 }
@@ -464,7 +464,7 @@ func TestDoTx_RetriesStaleVersion(t *testing.T) {
 	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, _ Handle) error {
 		calls++
 		if calls == 1 {
-			return errors.New(ctx, "dbv2.test", errors.CodeStaleVersion, "lost race")
+			return errors.New(ctx, "db.test", errors.CodeStaleVersion, "lost race")
 		}
 		return nil
 	}, WithBackoff(ConstBackoff{})))
@@ -478,7 +478,7 @@ func TestDoTx_DoesNotRetryTerminalError(t *testing.T) {
 	calls := 0
 	err := db.DoTx(ctx, func(ctx context.Context, _ Handle) error {
 		calls++
-		return errors.New(ctx, "dbv2.test", errors.CodeNotFound, "gone")
+		return errors.New(ctx, "db.test", errors.CodeNotFound, "gone")
 	}, WithBackoff(ConstBackoff{}))
 	require.True(t, errors.IsNotFound(err))
 	require.Equal(t, 1, calls)
@@ -606,7 +606,7 @@ func TestDoTx_HandleIsTransactionScoped(t *testing.T) {
 	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, tx Handle) error {
 		require.NoError(t, create(ctx, tx, u))
 		require.True(t, tx.IsTx())
-		require.Equal(t, DBNameSQLite, tx.Dialect())
+		require.Equal(t, DialectSQLite, tx.Dialect())
 		return nil
 	}))
 	require.True(t, userExists(t, g, u.PublicId))
@@ -877,7 +877,7 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 		if cerr := create(ctx, tx, u); cerr != nil {
 			return cerr
 		}
-		return errors.Wrap(ctx, "dbv2.test", refused, errors.WithCode(errors.CodeInvalidArgument))
+		return errors.Wrap(ctx, "db.test", refused, errors.WithCode(errors.CodeInvalidArgument))
 	}, WithRetryLimit(0))
 	fail.Store(false)
 

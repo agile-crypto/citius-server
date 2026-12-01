@@ -1,4 +1,4 @@
-package dbv2
+package db
 
 import (
 	"context"
@@ -64,11 +64,11 @@ import (
 // The cause is always retained, so errors.Is against a driver or GORM sentinel
 // still matches after translation.
 //
-// dbName selects the dialect whose driver errors are recognized; see
+// dialect selects the dialect whose driver errors are recognized; see
 // [classifyDriverError].
 //
 // Returns nil when err is nil.
-func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dbName DBName, err error) error {
+func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dialect Dialect, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -80,7 +80,7 @@ func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dbName DBName, err err
 		return errors.Wrap(ctx, op, err)
 	}
 
-	code := classifyDriverError(dbName, err)
+	code := classifyDriverError(dialect, err)
 	if code == errors.CodeUnknown {
 		code = errors.CodeInternal
 	}
@@ -97,7 +97,7 @@ func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dbName DBName, err err
 //     enabled, as [New] enables it, the dialector has already folded its own
 //     driver's unique and foreign-key errors onto these.
 //  2. The dialect's own vocabulary: SQLSTATE for PostgreSQL, result codes for
-//     SQLite. DBNameUnknown skips this stage: without a
+//     SQLite. DialectUnknown skips this stage: without a
 //     dialect there is no vocabulary to read, and guessing is what this
 //     structure exists to prevent.
 //  3. Transport and lifecycle conditions, which belong to database/sql and the
@@ -105,7 +105,7 @@ func wrapErrorIfNotNil(ctx context.Context, op errors.Op, dbName DBName, err err
 //
 // It reports CodeUnknown when the error is not recognizably a driver error,
 // letting [wrapErrorIfNotNil] fall back to CodeInternal.
-func classifyDriverError(dbName DBName, err error) errors.Code {
+func classifyDriverError(dialect Dialect, err error) errors.Code {
 	if err == nil {
 		return errors.CodeUnknown
 	}
@@ -136,10 +136,10 @@ func classifyDriverError(dbName DBName, err error) errors.Code {
 		return errors.CodeNotImplemented
 	}
 
-	// The dialect's own vocabulary. DBNameUnknown falls through with nothing
+	// The dialect's own vocabulary. DialectUnknown falls through with nothing
 	// attempted.
-	switch dbName {
-	case DBNamePostgres:
+	switch dialect {
+	case DialectPostgres:
 		// SQLSTATE, read through an anonymous interface so that no PostgreSQL
 		// driver package is imported: *pgconn.PgError carries a SQLState method.
 		var stater interface{ SQLState() string }
@@ -148,7 +148,7 @@ func classifyDriverError(dbName DBName, err error) errors.Code {
 				return code
 			}
 		}
-	case DBNameSQLite:
+	case DialectSQLite:
 		// SQLite result codes from sqlite driver
 		var sqliteErr sqlite3.Error
 		if stderrors.As(err, &sqliteErr) {
@@ -313,13 +313,13 @@ func isRetryable(opts options, err error) bool {
 // repository that returns it from a DoTx handler gets the whole unit of work
 // re-run.
 func CheckRows(ctx context.Context, res *gorm.DB, guarded bool) error {
-	const op errors.Op = "dbv2.CheckRows"
+	const op errors.Op = "db.CheckRows"
 
 	if res == nil {
 		return errors.New(ctx, op, errors.CodeInvalidArgument, "result must not be nil")
 	}
 	if res.Error != nil {
-		return wrapErrorIfNotNil(ctx, op, ReadDBName(res.Name()), res.Error)
+		return wrapErrorIfNotNil(ctx, op, ReadDialect(res.Name()), res.Error)
 	}
 	if res.RowsAffected > 0 {
 		return nil
