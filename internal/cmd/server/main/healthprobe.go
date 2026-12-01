@@ -30,7 +30,14 @@ func runHealthProbe(ctx context.Context, addr string, plaintext bool) error {
 	if plaintext {
 		creds = insecure.NewCredentials()
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	// WithDisableServiceConfig stops the DNS resolver from looking up the
+	// _grpc_config.<host> TXT record. The lookup goes to the network even for
+	// localhost, and when upstream DNS never answers it, it blocks resolution for up to 30s, so every
+	// probe hit healthProbeTimeout. The probe needs no service config.
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDisableServiceConfig(),
+	)
 	if err != nil {
 		return fmt.Errorf("health probe: dial %s: %w", addr, err)
 	}
