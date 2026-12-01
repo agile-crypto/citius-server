@@ -289,56 +289,42 @@ func TestExecute_QueryTimeout(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Now
 // ---------------------------------------------------------------------------
+// Now
+// ---------------------------------------------------------------------------
 
-func TestDB_Now_OutsideTransaction(t *testing.T) {
+// Now is the current UTC time, truncated to the millisecond.
+func TestDB_Now_CurrentTimeTruncatedToMillisecond(t *testing.T) {
 	db, _ := setupDB(t)
 
-	before := time.Now().UTC()
+	before := time.Now().UTC().Truncate(time.Millisecond)
 	now, err := db.Now(context.Background())
+	after := time.Now().UTC()
 	require.NoError(t, err)
+
 	require.Equal(t, time.UTC, now.Location())
+	require.Zero(t, now.Nanosecond()%int(time.Millisecond), "sub-millisecond digits must be dropped")
 	require.False(t, now.Before(before))
+	require.False(t, now.After(after))
+	require.Equal(t, now, time.UnixMilli(now.UnixMilli()).UTC(), "round-trips through integer milliseconds")
 }
 
-// Inside a transaction Now is stable and equal to the start time; two
-// transactions get two times.
-func TestDoTx_Now_StableWithinTransaction(t *testing.T) {
+// Inside a transaction Now is statement time, not a time fixed at BEGIN: two
+// calls separated by more than a millisecond differ.
+func TestDoTx_Now_IsStatementTime(t *testing.T) {
 	ctx := context.Background()
 	db, _ := setupDB(t)
 
-	var first, second, other time.Time
+	var first, second time.Time
 	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, tx Handle) error {
 		var err error
 		first, err = tx.Now(ctx)
 		require.NoError(t, err)
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(3 * time.Millisecond)
 		second, err = tx.Now(ctx)
 		return err
 	}))
-	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, tx Handle) error {
-		var err error
-		other, err = tx.Now(ctx)
-		return err
-	}))
 
-	require.False(t, first.IsZero())
-	require.Equal(t, first, second, "one transaction, one time")
-	require.True(t, other.After(first), "a later transaction gets a later time")
-}
-
-// A joined DoTx shares the outer transaction's time.
-func TestDoTx_Now_SharedWithJoinedTransaction(t *testing.T) {
-	ctx := context.Background()
-	db, _ := setupDB(t)
-
-	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, outer Handle) error {
-		want, _ := outer.Now(ctx)
-		return outer.DoTx(ctx, func(ctx context.Context, inner Handle) error {
-			got, _ := inner.Now(ctx)
-			require.Equal(t, want, got)
-			return nil
-		})
-	}))
+	require.True(t, second.After(first), "first=%v second=%v", first, second)
 }
 
 // ---------------------------------------------------------------------------

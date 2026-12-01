@@ -260,12 +260,9 @@ func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nest
 	}, nil
 }
 
-// runHandler prepares the transaction (DEFERRABLE, SQLite read-only), records
-// its start time, and runs the handler on the transaction-scoped handle.
-//
-// The start time is read from NowFunc, the process clock, rather than from the
-// database: it costs no round trip and is the same on both dialects (spec §4.4).
-// A nested transaction keeps the outer transaction's configuration.
+// runHandler prepares the transaction (DEFERRABLE, SQLite read-only) and runs the
+// handler on the transaction-scoped handle. A nested transaction keeps the outer
+// transaction's configuration.
 func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts options, beginReadOnly bool, handler TxHandler) error {
 	cfg := db.tx
 	if cfg == nil {
@@ -277,7 +274,7 @@ func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts op
 				return wrapErrorIfNotNil(ctx, op, db.dialect, err)
 			}
 		}
-		cfg = &txConfig{txStartTime: tx.NowFunc()}
+		cfg = &txConfig{}
 	}
 	txHandle := newDB(tx, db.dialect, db.opts, cfg)
 	return wrapErrorIfNotNil(ctx, op, db.dialect, handler(ctx, txHandle))
@@ -368,13 +365,9 @@ func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dialect Dia
 	return wrapErrorIfNotNil(ctx, op, dialect, res.Error)
 }
 
-// txConfig is what a transaction knows about itself and a connection does not.
-//
-// The handle carries it as a pointer, so its presence answers [DB.IsTx]: there is
-// no state in which a handle reports a transaction but has no start time to give
-// [DB.Now].
-type txConfig struct {
-	// txStartTime is read from NowFunc immediately after BEGIN, and is the time
-	// every row written in this transaction carries (spec §4.4).
-	txStartTime time.Time
-}
+// txConfig marks a transaction-scoped handle: its presence is what [DB.IsTx]
+// reports. Only the transaction plumbing creates one, so "am I in a
+// transaction" is a property of the value a method received, not something
+// inferred from the connection. It carries no fields today; transaction-scoped
+// state belongs here when it appears.
+type txConfig struct{}

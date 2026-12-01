@@ -75,8 +75,8 @@ type Handle interface {
     // IsTx reports whether the handle is transaction-scoped.
     IsTx() bool
 
-    // Now returns the transaction's start time inside a transaction, and the
-    // current time outside one (§4.4).
+    // Now returns the current time, UTC, truncated to the millisecond, from
+    // the process clock: statement time, inside a transaction or not (§4.4).
     Now(ctx context.Context) (time.Time, error)
 
     // Dialect reports the active dialect, for the portability rules of §5.2.
@@ -260,25 +260,47 @@ SQLite provides serializable behaviour only: `IsolationDefault` and
 SQLite the layer opens the transaction with `query_only` set, since the driver
 accepts a read-only transaction and then executes writes in it.
 
-### 4.4 Transaction time
+### 4.4 Row timestamps
 
-Every row written in one unit of work carries the same `create_time` /
-`update_time`. `runInTx` reads `NowFunc()` (UTC, the process clock) once,
-immediately after `BEGIN`, and stores it on the transaction-scoped handle.
-`Now(ctx)` returns that value inside a transaction, with no round trip, and
-`NowFunc()` outside one. The behaviour is the same on both dialects.
+**Rows take the time of the statement that writes them.** `Now(ctx)` returns the
+current time, UTC, truncated to the millisecond, from the process clock (GORM's
+`NowFunc`), with no database round trip. It behaves the same inside and outside a
+transaction and on both dialects. The layer does not fix a time at `BEGIN`.
 
-Repositories set the timestamp columns from `Now(ctx)` themselves. The layer does
-not stamp rows. Tables keep `create_time` / `update_time` as `NOT NULL` with **no
-default**, so a repository that forgets to set them fails at insert rather than
-storing a database-clock value.
+Repositories set the timestamp columns themselves; the layer does not stamp rows.
+The rules:
+
+1. **Take the time once per row write**, and use that one value for the column and
+   for anything derived from it: the row MAC (Mode 1 D2), the value returned to the
+   caller. Calling the clock twice for one write yields a MAC that never verifies.
+2. **`create_time` is set on insert and never written again.** An update must not
+   include it.
+3. **On insert, `update_time = create_time`.** On update, `update_time` is the time
+   of the updating statement.
+4. **No database defaults.** Tables keep `create_time` / `update_time` as `NOT NULL`
+   with no default, so a repository that forgets to set them fails at insert
+   rather than storing a database-clock value.
+5. **Rows of one unit of work need not share a timestamp.** Equal timestamps are
+   not a way to identify the rows of one operation; the request id carried by the
+   API-level audit record is.
+
+**Why statement time.** The v2 rule that every row of a transaction carries the
+transaction's start time existed for the oplog hash chain, where `create_time` was
+a hash input shared by an entry and the rows it described, and because the
+PostgreSQL clock returned the transaction start for free. Both reasons are gone.
+Statement time is closer to when the row was written, is fresh on every retry, and
+cannot make one replica's `update_time` go backwards across successive updates of
+a row, which a start time could when a transaction that began earlier wrote after
+one that began later.
 
 **The timestamps come from the replica's clock, not the database's.** With one
 replica there is one clock. With several, two replicas' clocks can differ, so
-timestamps from different replicas need not sort in commit order. The rule that
-makes this safe: **timestamps are recorded, never compared to decide
-correctness.** Ordering is by `row_version`, version numbers and `change_seq`, as
-Mode 1 already specifies. Hosts run NTP.
+timestamps from different replicas need not sort in commit order, and `update_time`
+can decrease across updates written by different replicas. The rule that makes
+this safe: **timestamps are recorded, never compared to decide correctness**, and
+never used for ordering, incremental sync or caching. Ordering is by
+`row_version`, version numbers and `change_seq`, as Mode 1 already specifies.
+Hosts run NTP.
 
 One exception: queries that select work by time against the database
 (`due_at <= now()` for scheduled operations, Mode 1 §11) use the database clock in
@@ -444,7 +466,8 @@ Seeding of reference rows is an ordinary migration using
 | `SwapSafeDB` | Not required by Mode 1. `WithConnMaxLifetime` covers credential rotation and failover. |
 | `Escape` | Superseded by `Execute`, which is now the normal path rather than a hatch. |
 | `PreMigrationHook`, `WithMigrationLock` as options | The migration runner owns its lock (§7). A pre-migration check is code in the migration itself. |
-| SQLite as a test-only dialect, and the `SELECT CURRENT_TIMESTAMP` transaction time | SQLite is a production dialect (§2). The transaction time comes from `NowFunc()` (§4.4). |
+| SQLite as a test-only dialect | SQLite is a production dialect (§2). |
+| One timestamp per transaction (the transaction start time, read with `SELECT CURRENT_TIMESTAMP` on PostgreSQL) | It existed for the oplog hash chain, which is removed. Rows now take statement time from the process clock (§4.4): no round trip, fresh on every retry, and no backwards `update_time` from a transaction that began earlier but wrote later. |
 
 ---
 
@@ -467,7 +490,7 @@ Seeding of reference rows is an ordinary migration using
 
 | Phase | Content | Status |
 |---|---|---|
-| **A — Reshape** | `Handle` with `Execute`, `DoTx`, `IsTx`, `Now`, `Dialect`; removals of §8; `Now` from `NowFunc`; `CheckRows` | This change |
+| **A — Reshape** | `Handle` with `Execute`, `DoTx`, `IsTx`, `Now`, `Dialect`; removals of §8; `Now` as statement time from `NowFunc`; `CheckRows` | This change |
 | **B — SQLite production config** | Pragmas and checks of §3.2, process file lock, `WithReadOnly` via `query_only` | Next |
 | **C — Locks and migrations** | Advisory locks (§3.3), migration runner (§7) | After B |
 | **D — Repositories** | `key`, `policy`, `provider` repositories on `Execute`, tested on both dialects | After A |

@@ -50,9 +50,10 @@ type Handle interface {
 	// IsTx reports whether the handle is transaction-scoped.
 	IsTx() bool
 
-	// Now returns the transaction's start time inside a transaction, and the
-	// current time outside one. Both come from the process clock (UTC), with no
-	// database round trip (spec §4.4).
+	// Now returns the current time, UTC, truncated to the millisecond, from the
+	// process clock with no database round trip. Repositories take it once per
+	// row write and use that one value for the column and anything derived from
+	// it (spec §4.4).
 	Now(ctx context.Context) (time.Time, error)
 
 	// Dialect reports the active dialect, for the portability rules of spec §5.2.
