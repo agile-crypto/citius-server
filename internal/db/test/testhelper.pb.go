@@ -7,7 +7,7 @@
 package testhelper
 
 import (
-	timestamp "github.com/agile-crypto/citius-server/internal/db/timestamp"
+	timestamp "github.com/agile-crypto/citius-server/internal/core/timestamp"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

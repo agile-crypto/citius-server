@@ -3,7 +3,7 @@ syntax = "proto3";
 package caas.storage.v1;
 option go_package = "github.com/agile-crypto/citius-server/gen/go/server/store;store";
 
-import "google/protobuf/timestamp.proto";
+import "server/timestamp/timestamp.proto";
 import "buf/validate/validate.proto";
 
 // PolicyScope controls which operations a policy governs.
@@ -21,7 +21,7 @@ message StoredPolicy {
   PolicyScope scope        = 3;
   bytes  rules_json        = 4;   // opaque JSON blob — parsed by policy core
   string version           = 5;
-  google.protobuf.Timestamp create_time = 6;
-  google.protobuf.Timestamp update_time = 7;
+  caas.timestamp.v1.Timestamp create_time = 6;
+  caas.timestamp.v1.Timestamp update_time = 7;
   map<string, string> labels = 8;
 }

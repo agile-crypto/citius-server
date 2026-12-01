@@ -31,6 +31,7 @@ linters:
           files:
             - '**/internal/core/**/*.go'
             - '**/internal/core/*.go'
+            - '!**/internal/core/timestamp/*.go'
             - '!$test'
           allow:
             - $gostd
@@ -41,6 +42,20 @@ linters:
             # domain package.
             - github.com/agile-crypto/citius-server/gen/go
             - google.golang.org/protobuf
+        # core/timestamp/ is the time type of persisted store messages. It is a
+        # leaf like core/, and additionally implements GORM's data-type
+        # interfaces, so it may import gorm (not a driver, not the db layer).
+        # Generated code is generated: timestamp.pb.go imports only protobuf.
+        core-timestamp-is-leaf:
+          list-mode: strict
+          files:
+            - '**/internal/core/timestamp/*.go'
+            - '!$test'
+          allow:
+            - $gostd
+            - google.golang.org/protobuf
+            - gorm.io/gorm
+            - github.com/agile-crypto/citius-server/internal/errors
         # errors/ is the absolute leaf — stdlib + gRPC status codes.
         errors-is-leaf:
           list-mode: strict

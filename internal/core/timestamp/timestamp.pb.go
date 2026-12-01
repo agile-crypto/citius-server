@@ -22,10 +22,13 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Timestamp wraps google.protobuf.Timestamp and implement sql.Scanner and sql.Valuer, so
-// that store types can use it for SQL storage. See:
-// https://golang.org/pkg/database/sql/#Scanner
-// https://golang.org/pkg/database/sql/driver/#Valuer
+// Timestamp is the type of every time field of a persisted store message.
+//
+// It wraps google.protobuf.Timestamp so that the store messages keep a standard
+// protobuf encoding (used as-is by the Vault KV storage backend), while the Go
+// type gains the methods GORM needs to store it in a native time column:
+// sql.Scanner, driver.Valuer and a per-dialect column type
+// (internal/core/timestamp). API messages use google.protobuf.Timestamp directly.
 type Timestamp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
@@ -76,7 +79,7 @@ const file_server_timestamp_timestamp_proto_rawDesc = "" +
 	"\n" +
 	" server/timestamp/timestamp.proto\x12\x11caas.timestamp.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"E\n" +
 	"\tTimestamp\x128\n" +
-	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestampBGZEgithub.com/agile-crypto/citius-server/internal/db/timestamp;timestampb\x06proto3"
+	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestampBIZGgithub.com/agile-crypto/citius-server/internal/core/timestamp;timestampb\x06proto3"
 
 var (
 	file_server_timestamp_timestamp_proto_rawDescOnce sync.Once

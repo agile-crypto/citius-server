@@ -260,14 +260,15 @@ accepts a read-only transaction and then executes writes in it.
 
 **Rows take the time of the statement that writes them**, from the process clock
 (UTC), on both dialects. The layer does not fix a time at `BEGIN` and offers no
-clock of its own: there is no `Handle.Now`. How timestamps are represented in the
-store protos and stamped on write is specified separately (§4.5, open).
+clock of its own: there is no `Handle.Now`. Representation and stamping are
+specified in §4.5.
 
 The rules:
 
-1. **Take the time once per row write**, and use that one value for the column and
-   for anything derived from it: the row MAC (Mode 1 D2), the value returned to the
-   caller. Reading the clock twice for one write yields a MAC that never verifies.
+1. **One clock read per row write.** GORM stamps the columns (§4.5); a repository
+   that needs the value for anything else (the row MAC of Mode 1 D2, the value
+   returned to the caller) reads it from the row after the write, never from a
+   second clock read. Two reads for one write yield a MAC that never verifies.
 2. **`create_time` is set on insert and never written again.** An update must not
    include it.
 3. **On insert, `update_time = create_time`.** On update, `update_time` is the time
@@ -299,6 +300,42 @@ Hosts run NTP.
 One exception: queries that select work by time against the database
 (`due_at <= now()` for scheduled operations, Mode 1 §11) use the database clock in
 SQL, so that a single clock decides what is due.
+
+### 4.5 Timestamp representation
+
+Persisted store messages (`proto/server/store/*.proto`) stay protobuf messages, so
+that the Vault KV storage backend keeps encoding them with `proto.Marshal`. Their
+time fields use **`caas.timestamp.v1.Timestamp`**
+(`proto/server/timestamp/timestamp.proto`), a message wrapping
+`google.protobuf.Timestamp`. API messages keep `google.protobuf.Timestamp`.
+
+The Go package `internal/core/timestamp` adds what GORM needs to store the wrapper
+in a native time column:
+
+| Method | Role |
+|---|---|
+| `Value()` (`driver.Valuer`) | NULL for a nil or empty value; otherwise the time in **UTC, truncated to the microsecond** |
+| `Scan()` (`sql.Scanner`) | Accepts `time.Time` and the text forms SQLite returns; **any other input is an error**, never a silent no-op |
+| `GormDataType()` | Reports a time type, which is what makes GORM's `autoCreateTime` / `autoUpdateTime` stamp the field |
+| `GormDBDataType()` | `timestamptz` on PostgreSQL, `datetime` on SQLite |
+| `New(t)`, `Now()` | Build a value already normalized, so the value in memory equals the value stored |
+
+Microseconds is PostgreSQL's `timestamptz` precision; normalizing on write on both
+dialects makes the value read back equal to the value written, whichever dialect
+stores it. A stored `timestamptz` keeps its time-zone meaning, so a range filter
+compares instants correctly whatever zone the argument carries.
+
+**Stamping.** Time fields carry GORM's own tags, injected with `@gotags`:
+`create_time` → `gorm:"not null;autoCreateTime"`, `update_time` →
+`gorm:"not null;autoUpdateTime"`. GORM stamps them from `NowFunc` (UTC, set by
+`Open`) on `Create`, on `Save` and on map updates through a model. Updates that do
+not go through a model (raw SQL, `Exec`) do not stamp, and must set `update_time`
+explicitly. Nullable times (`destroy_time`, `expire_time`) carry no tag.
+
+`internal/core/timestamp` is a leaf: it imports the standard library, the
+protobuf runtime, `internal/errors` and `gorm.io/gorm` (not a driver and not the
+storage layer), enforced by the `core-timestamp-is-leaf` lint rule. A stored value
+that does not scan as a time is `CodeDataLoss`.
 
 ---
 
@@ -453,7 +490,8 @@ Seeding of reference rows is an ordinary migration using
 | `Reader`, `Writer`, `ReadWriter` and their CRUD methods (`LookupByID`, `LookupWhere`, `FindWhere`, `Query`, `ScanRows`, `Create`, `Update`, `Delete`, `DeleteWhere`, `Exec`), the generic helpers, `Rows` | Repositories use GORM directly through `Execute`. Maintaining a second CRUD API over GORM was judged not worth the safety it encoded. |
 | Write shaping and result shaping options: `WithVersion`/`WithVersionColumn`, `WithFieldMasks`, `WithNullPaths`, `WithOnConflict`, `WithLockForUpdate`, `WithReturnRowsAffected`, `WithSkipDefaultTransaction`, `WithWhereClause`, `WithLimit`, `WithOrder`, `WithTableName` | Each is one GORM call in a repository (`Where`, `Select`, `clause.OnConflict`, `clause.Locking`, `RowsAffected`, `Limit`, `Order`, `Table`). `CheckRows` (§5.3) keeps the one piece of shared meaning. |
 | `WithVetForWrite`, `WithSkipVetForWrite`, automatic `core.VetForWriter` invocation | With no write choke point, repositories call `VetForWrite` themselves before writing. |
-| Automatic `create_time`/`update_time` stamping by the layer, and `Handle.Now` | Statement time needs no transaction state, so a clock on the handle adds nothing. Timestamps follow the rules of §4.4. |
+| Automatic `create_time`/`update_time` stamping by the layer, and `Handle.Now` | Statement time needs no transaction state, so a clock on the handle adds nothing. GORM's own tags stamp the columns (§4.5). |
+| `internal/dbv2/timestamp` (code copied from HashiCorp Boundary) | Replaced by `internal/core/timestamp`, written anew: BUSL-licensed code is not carried; the column was `timestamp without time zone`, which made range filters with a non-UTC argument miss rows; `Scan` ignored unknown input silently. |
 | Write hooks: `WithBeforeWrite`, `WithAfterWrite`, `WithHooksRetries` | Their purpose (in-transaction audit and outbox writes) is met by writing the same statements in the `DoTx` handler. The hooks also carried three special rules (forbidden inside a transaction, a separate retry policy, incompatible with `WithOplog`). |
 | The whole oplog: `Ticketer`, `Oplog`, `WithDomain`, `WithOperation`, `WithOplog`, `WithOplogMetadata`, `WithTicket`, `WithOplogWrapper`, `WithOplogKeyName`, `WithHasher`; `ErrTicketNotFound`, `ErrTicketAlreadyRedeemed`; `internal/oplog`, `internal/wrapping`, `proto/server/store/oplog.proto` | **Serialization:** the per-domain ticket made each domain single-writer, while citius-server only needs operations serialized per aggregate, which version guards already give. **Audit:** production key managers audit at the API level (one record per request, including reads, crypto operations and denials, which a storage-mutation log cannot see), and protect the trail by sending it to a sink outside the database operators' reach, not by an in-database hash chain. Mode 1 places audit in an `audit_outbox` table written in the business transaction, with the sink designed separately (O5). **Integrity:** Mode 1 protects rows with a MAC per row (D2), computed by the application. **Replication and recovery:** PostgreSQL replication and PITR, not replay of row images. |
 | Read replicas: `WithReadReplicas`, `WithPrimary`, `WithLSNWait` | Mode 1 D9: read replicas are never used on the crypto path. Console reads may use one later, without routing inside the layer. |
