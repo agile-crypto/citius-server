@@ -75,10 +75,6 @@ type Handle interface {
     // IsTx reports whether the handle is transaction-scoped.
     IsTx() bool
 
-    // Now returns the current time, UTC, truncated to the millisecond, from
-    // the process clock: statement time, inside a transaction or not (§4.4).
-    Now(ctx context.Context) (time.Time, error)
-
     // Dialect reports the active dialect, for the portability rules of §5.2.
     Dialect() Dialect
 }
@@ -262,24 +258,22 @@ accepts a read-only transaction and then executes writes in it.
 
 ### 4.4 Row timestamps
 
-**Rows take the time of the statement that writes them.** `Now(ctx)` returns the
-current time, UTC, truncated to the millisecond, from the process clock (GORM's
-`NowFunc`), with no database round trip. It behaves the same inside and outside a
-transaction and on both dialects. The layer does not fix a time at `BEGIN`.
+**Rows take the time of the statement that writes them**, from the process clock
+(UTC), on both dialects. The layer does not fix a time at `BEGIN` and offers no
+clock of its own: there is no `Handle.Now`. How timestamps are represented in the
+store protos and stamped on write is specified separately (§4.5, open).
 
-Repositories set the timestamp columns themselves; the layer does not stamp rows.
 The rules:
 
 1. **Take the time once per row write**, and use that one value for the column and
    for anything derived from it: the row MAC (Mode 1 D2), the value returned to the
-   caller. Calling the clock twice for one write yields a MAC that never verifies.
+   caller. Reading the clock twice for one write yields a MAC that never verifies.
 2. **`create_time` is set on insert and never written again.** An update must not
    include it.
 3. **On insert, `update_time = create_time`.** On update, `update_time` is the time
    of the updating statement.
-4. **No database defaults.** Tables keep `create_time` / `update_time` as `NOT NULL`
-   with no default, so a repository that forgets to set them fails at insert
-   rather than storing a database-clock value.
+4. **No database defaults.** A timestamp is set by citius-server, not by a column
+   default evaluated on the database clock.
 5. **Rows of one unit of work need not share a timestamp.** Equal timestamps are
    not a way to identify the rows of one operation; the request id carried by the
    API-level audit record is.
@@ -459,7 +453,7 @@ Seeding of reference rows is an ordinary migration using
 | `Reader`, `Writer`, `ReadWriter` and their CRUD methods (`LookupByID`, `LookupWhere`, `FindWhere`, `Query`, `ScanRows`, `Create`, `Update`, `Delete`, `DeleteWhere`, `Exec`), the generic helpers, `Rows` | Repositories use GORM directly through `Execute`. Maintaining a second CRUD API over GORM was judged not worth the safety it encoded. |
 | Write shaping and result shaping options: `WithVersion`/`WithVersionColumn`, `WithFieldMasks`, `WithNullPaths`, `WithOnConflict`, `WithLockForUpdate`, `WithReturnRowsAffected`, `WithSkipDefaultTransaction`, `WithWhereClause`, `WithLimit`, `WithOrder`, `WithTableName` | Each is one GORM call in a repository (`Where`, `Select`, `clause.OnConflict`, `clause.Locking`, `RowsAffected`, `Limit`, `Order`, `Table`). `CheckRows` (§5.3) keeps the one piece of shared meaning. |
 | `WithVetForWrite`, `WithSkipVetForWrite`, automatic `core.VetForWriter` invocation | With no write choke point, repositories call `VetForWrite` themselves before writing. |
-| Automatic `create_time`/`update_time` stamping | Repositories set them from `Now(ctx)` (§4.4). |
+| Automatic `create_time`/`update_time` stamping by the layer, and `Handle.Now` | Statement time needs no transaction state, so a clock on the handle adds nothing. Timestamps follow the rules of §4.4. |
 | Write hooks: `WithBeforeWrite`, `WithAfterWrite`, `WithHooksRetries` | Their purpose (in-transaction audit and outbox writes) is met by writing the same statements in the `DoTx` handler. The hooks also carried three special rules (forbidden inside a transaction, a separate retry policy, incompatible with `WithOplog`). |
 | The whole oplog: `Ticketer`, `Oplog`, `WithDomain`, `WithOperation`, `WithOplog`, `WithOplogMetadata`, `WithTicket`, `WithOplogWrapper`, `WithOplogKeyName`, `WithHasher`; `ErrTicketNotFound`, `ErrTicketAlreadyRedeemed`; `internal/oplog`, `internal/wrapping`, `proto/server/store/oplog.proto` | **Serialization:** the per-domain ticket made each domain single-writer, while citius-server only needs operations serialized per aggregate, which version guards already give. **Audit:** production key managers audit at the API level (one record per request, including reads, crypto operations and denials, which a storage-mutation log cannot see), and protect the trail by sending it to a sink outside the database operators' reach, not by an in-database hash chain. Mode 1 places audit in an `audit_outbox` table written in the business transaction, with the sink designed separately (O5). **Integrity:** Mode 1 protects rows with a MAC per row (D2), computed by the application. **Replication and recovery:** PostgreSQL replication and PITR, not replay of row images. |
 | Read replicas: `WithReadReplicas`, `WithPrimary`, `WithLSNWait` | Mode 1 D9: read replicas are never used on the crypto path. Console reads may use one later, without routing inside the layer. |
@@ -490,7 +484,7 @@ Seeding of reference rows is an ordinary migration using
 
 | Phase | Content | Status |
 |---|---|---|
-| **A — Reshape** | `Handle` with `Execute`, `DoTx`, `IsTx`, `Now`, `Dialect`; removals of §8; `Now` as statement time from `NowFunc`; `CheckRows` | This change |
+| **A — Reshape** | `Handle` with `Execute`, `DoTx`, `IsTx`, `Dialect`; removals of §8; `CheckRows` | This change |
 | **B — SQLite production config** | Pragmas and checks of §3.2, process file lock, `WithReadOnly` via `query_only` | Next |
 | **C — Locks and migrations** | Advisory locks (§3.3), migration runner (§7) | After B |
 | **D — Repositories** | `key`, `policy`, `provider` repositories on `Execute`, tested on both dialects | After A |

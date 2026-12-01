@@ -123,7 +123,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 	gormDB, err := gorm.Open(dialector, &gorm.Config{
 		Logger: newGORMLogger(opts.withLogger, opts.withSlowQueryThreshold, opts.withDebug),
 
-		// One UTC clock for the whole layer: [DB.Now] reads it.
+		// One UTC clock for GORM's own timestamps (autoCreateTime, autoUpdateTime).
 		NowFunc: func() time.Time { return time.Now().UTC() },
 
 		// Let the dialector fold driver-specific unique and foreign-key codes
@@ -217,16 +217,6 @@ func (db *DB) IsTx() bool { return db.tx != nil }
 
 // Dialect implements [Handle.Dialect].
 func (db *DB) Dialect() Dialect { return db.dialect }
-
-// Now implements [Handle.Now]: the current time, UTC, truncated to the
-// millisecond, from the process clock. It is the same inside and outside a
-// transaction: rows take the time of the statement that writes them (spec §4.4).
-//
-// Truncating here makes the value a caller holds equal to the value stored as
-// integer milliseconds, so a row MAC computed over it verifies on read.
-func (db *DB) Now(_ context.Context) (time.Time, error) {
-	return db.underlying.NowFunc().Truncate(time.Millisecond), nil
-}
 
 // guard runs fn under the per-call deadline and the circuit breaker, the two
 // steps every operation shares.

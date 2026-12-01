@@ -31,11 +31,10 @@
 //
 //	// A unit of work, retried on serialization failures and lost version races:
 //	err = db.DoTx(ctx, func(ctx context.Context, tx db.Handle) error {
-//	    now, _ := tx.Now(ctx)
 //	    return tx.Execute(ctx, func(g *gorm.DB) error {
 //	        res := g.Model(&keyRow{}).
 //	            Where("key_id = ? AND row_version = ?", id, observed).
-//	            Updates(map[string]any{"row_version": observed + 1, "update_time": now})
+//	            Updates(map[string]any{"row_version": observed + 1})
 //	        return db.CheckRows(ctx, res, true)
 //	    })
 //	}, db.WithBackoff(db.ExpBackoff{}))

@@ -1,6 +1,6 @@
 package db
 
-// Construction, Execute, DoTx and Now.
+// Construction, Execute and DoTx.
 //
 // Arrangement and raw assertions go straight to GORM (the g handle returned by
 // setupDB); the act step goes through the layer.
@@ -284,47 +284,6 @@ func TestExecute_QueryTimeout(t *testing.T) {
 		return tx.Statement.Context.Err()
 	}, WithQueryTimeout(10*time.Millisecond))
 	require.True(t, errors.IsUnavailable(err), "got %v", err)
-}
-
-// ---------------------------------------------------------------------------
-// Now
-// ---------------------------------------------------------------------------
-// Now
-// ---------------------------------------------------------------------------
-
-// Now is the current UTC time, truncated to the millisecond.
-func TestDB_Now_CurrentTimeTruncatedToMillisecond(t *testing.T) {
-	db, _ := setupDB(t)
-
-	before := time.Now().UTC().Truncate(time.Millisecond)
-	now, err := db.Now(context.Background())
-	after := time.Now().UTC()
-	require.NoError(t, err)
-
-	require.Equal(t, time.UTC, now.Location())
-	require.Zero(t, now.Nanosecond()%int(time.Millisecond), "sub-millisecond digits must be dropped")
-	require.False(t, now.Before(before))
-	require.False(t, now.After(after))
-	require.Equal(t, now, time.UnixMilli(now.UnixMilli()).UTC(), "round-trips through integer milliseconds")
-}
-
-// Inside a transaction Now is statement time, not a time fixed at BEGIN: two
-// calls separated by more than a millisecond differ.
-func TestDoTx_Now_IsStatementTime(t *testing.T) {
-	ctx := context.Background()
-	db, _ := setupDB(t)
-
-	var first, second time.Time
-	require.NoError(t, db.DoTx(ctx, func(ctx context.Context, tx Handle) error {
-		var err error
-		first, err = tx.Now(ctx)
-		require.NoError(t, err)
-		time.Sleep(3 * time.Millisecond)
-		second, err = tx.Now(ctx)
-		return err
-	}))
-
-	require.True(t, second.After(first), "first=%v second=%v", first, second)
 }
 
 // ---------------------------------------------------------------------------
