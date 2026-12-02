@@ -46,9 +46,42 @@ which is the only place its driver is named:
 
 A binary links a driver only by importing its dialect package, so a build that
 never opens SQLite carries no SQLite driver, and the Vault-plugin build, which
-stores through `logical.Storage`, carries neither. Repositories depend on
-`internal/db` only. None of these packages imports a domain package (`key`,
-`policy`, `provider`, `service`, `app`, `template`, `storage`).
+stores through `logical.Storage`, carries neither. None of these packages
+imports a domain package (`key`, `policy`, `provider`, `service`, `app`,
+`template`, `storage`).
+
+**Repositories live in a storage adapter, not in the domain.** The domain packages
+(`key`, `policy`, `provider`) define the repository interfaces and stay
+storage-free. The SQL implementations live in one adapter package,
+`internal/sqlstore`, the only package importing both a domain package and
+`internal/db`:
+
+```
+internal/
+  key/, policy/, provider/   domain: aggregates, repository interfaces, rules
+  db/                        storage core
+    postgres/, sqlite/       dialects
+  sqlstore/                  SQL adapter: key.Repository, policy.Repository, … on db.Handle
+```
+
+- A binary that stores in SQL imports `sqlstore` and one dialect package; the
+  adapter itself imports no dialect, so the binary chooses the driver.
+- A binary that does not (the Vault plugin) imports neither, and links neither
+  GORM nor a database driver through the domain.
+- One adapter package for every aggregate, rather than one per aggregate:
+  repositories share row conversions, the version-guard pattern and the
+  transactions that span aggregates (a key, its versions and its policy in one
+  `DoTx`). Files per aggregate (`key.go`, `policy.go`) keep it navigable.
+- It is not named `gorm`, which would collide with `gorm.io/gorm` in every file.
+
+The lint rules enforce the layout: the domain rules (`key-no-siblings` and its
+siblings) deny `internal/db`, `internal/sqlstore` and `gorm.io`;
+`sqlstore-no-dialect` denies the dialect packages and drivers in the adapter.
+
+The Vault implementations (`vault_repository.go` in each domain package) still
+live in the domain, which therefore links the Vault SDK. Moving them into a
+`vaultstore` adapter on the same pattern makes the domain fully storage-free; it
+is a separate change.
 
 `mattn/go-sqlite3` is named in `internal/db/sqlite` alone, to read
 `sqlite3.Error.Code`; PostgreSQL's SQLSTATE is read through the structural
@@ -545,7 +578,7 @@ Seeding of reference rows is an ordinary migration using
 
 - **Layer tests** run on SQLite always, and on PostgreSQL in CI (`POSTGRES=1`,
   container from `internal/db/test/postgres.sh`). Both are required in CI.
-- **Repository tests** run against both dialects, through the real layer. There is
+- **Repository tests** (`internal/sqlstore`) run against both dialects, through the real layer. There is
   no mock of the layer: `*gorm.DB` is not mockable usefully, and SQLite makes a
   real database cheap.
 - **Mocks live at the repository level.** Services and orchestrators depend on
@@ -563,12 +596,13 @@ Seeding of reference rows is an ordinary migration using
 | **A — Reshape** | `Handle` with `Execute`, `DoTx`, `IsTx`, `Dialect`; removals of §8; `CheckRows` | This change |
 | **B — SQLite production config** | Pragmas and checks of §3.2, process file lock, `WithReadOnly` via `query_only` | Next |
 | **C — Locks and migrations** | Advisory locks (§3.3), migration runner (§7) | After B |
-| **D — Repositories** | `key`, `policy`, `provider` repositories on `Execute`, tested on both dialects | After A |
+| **D — Repositories** | `key`, `policy`, `provider` repositories in `internal/sqlstore`, on `Execute`, tested on both dialects. `sqlstore.KeyRepository` exists as a stub returning `CodeNotImplemented` | After A |
 | **E — Notification on commit** | §6 | When cross-replica invalidation is needed |
 
 Acceptance conditions:
 
 1. `*gorm.DB` appears in the layer's API only as the argument of `Execute`'s
-   function.
+   function, and in `DB.Underlying` for migration and test arrangement.
 2. No repository stores a `*gorm.DB` beyond the `Execute` call that received it.
 3. Every repository test passes on SQLite and PostgreSQL.
+4. No domain package links GORM or a database driver (`go list -deps`).

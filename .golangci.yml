@@ -70,6 +70,20 @@ linters:
               desc: the SQLite driver belongs in internal/db/sqlite
             - pkg: github.com/jackc/pgx
               desc: the PostgreSQL driver belongs in internal/db/postgres
+        # sqlstore/ is the SQL storage adapter: it may import domain packages and
+        # internal/db, but no dialect, so the binary chooses the driver.
+        sqlstore-no-dialect:
+          list-mode: lax
+          files:
+            - '**/internal/sqlstore/*.go'
+            - '!$test'
+          deny:
+            - pkg: github.com/agile-crypto/citius-server/internal/db/postgres
+              desc: the binary chooses the dialect, not the adapter
+            - pkg: github.com/agile-crypto/citius-server/internal/db/sqlite
+              desc: the binary chooses the dialect, not the adapter
+            - pkg: gorm.io/driver
+              desc: the binary chooses the dialect, not the adapter
         # errors/ is the absolute leaf — stdlib + gRPC status codes.
         errors-is-leaf:
           list-mode: strict
@@ -101,6 +115,12 @@ linters:
               desc: domain must not import app layer
             - pkg: github.com/agile-crypto/citius-server/internal/storage
               desc: domain must not import storage
+            - pkg: github.com/agile-crypto/citius-server/internal/db
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
+            - pkg: github.com/agile-crypto/citius-server/internal/sqlstore
+              desc: domain must not import a storage adapter
+            - pkg: gorm.io
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
         key-no-siblings:
           list-mode: lax
           files:
@@ -120,6 +140,12 @@ linters:
               desc: domain must not import app layer
             - pkg: github.com/agile-crypto/citius-server/internal/storage
               desc: domain must not import storage
+            - pkg: github.com/agile-crypto/citius-server/internal/db
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
+            - pkg: github.com/agile-crypto/citius-server/internal/sqlstore
+              desc: domain must not import a storage adapter
+            - pkg: gorm.io
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
         provider-no-siblings:
           list-mode: lax
           files:
@@ -139,6 +165,12 @@ linters:
               desc: domain must not import app layer
             - pkg: github.com/agile-crypto/citius-server/internal/storage
               desc: domain must not import storage
+            - pkg: github.com/agile-crypto/citius-server/internal/db
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
+            - pkg: github.com/agile-crypto/citius-server/internal/sqlstore
+              desc: domain must not import a storage adapter
+            - pkg: gorm.io
+              desc: domain packages are storage-free; SQL repositories live in internal/sqlstore
         template-no-siblings:
           list-mode: lax
           files:
