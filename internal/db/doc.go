@@ -17,12 +17,13 @@
 //
 // # Quick start
 //
-//	db, err := db.Open(ctx, db.DialectPostgres, dsn,
+//	// The binary chooses the dialect by importing its package:
+//	h, err := postgres.Open(ctx, dsn, // internal/db/postgres; or sqlite.Open
 //	    db.WithMaxOpenConns(25),
 //	    db.WithConnMaxLifetime(30*time.Minute),
 //	)
 //	if err != nil { ... }
-//	defer db.Close()
+//	defer h.Close()
 //
 //	// A repository depends on db.Handle and uses GORM inside Execute:
 //	err = h.Execute(ctx, func(tx *gorm.DB) error {
@@ -30,7 +31,7 @@
 //	})
 //
 //	// A unit of work, retried on serialization failures and lost version races:
-//	err = db.DoTx(ctx, func(ctx context.Context, tx db.Handle) error {
+//	err = h.DoTx(ctx, func(ctx context.Context, tx db.Handle) error {
 //	    return tx.Execute(ctx, func(g *gorm.DB) error {
 //	        res := g.Model(&keyRow{}).
 //	            Where("key_id = ? AND row_version = ?", id, observed).
@@ -41,8 +42,9 @@
 //
 // # Import policy
 //
-// db may import internal/errors, the stdlib, gorm.io/* and the two GORM
-// drivers. mattn/go-sqlite3 is named in errors.go only, to read SQLite result
-// codes. It must NOT import any domain package (key, policy, provider, service,
-// app, template, storage).
+// db may import internal/errors, the stdlib and gorm.io/gorm. It imports no
+// database driver: dialects plug in through [Driver], implemented by
+// internal/db/postgres and internal/db/sqlite, so a binary links a driver only
+// by importing its dialect package. It must NOT import any domain package (key,
+// policy, provider, service, app, template, storage).
 package db

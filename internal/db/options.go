@@ -212,8 +212,9 @@ func WithRetryable(fn RetryableFn) Option {
 }
 
 // WithTxIsolation sets the transaction's isolation level, applied before its
-// first statement. SQLite accepts only [IsolationDefault] and
-// [IsolationSerializable]; other levels are CodeNotImplemented there.
+// first statement. A dialect that does not provide the level refuses it with
+// CodeNotImplemented (SQLite accepts only [IsolationDefault] and
+// [IsolationSerializable]).
 func WithTxIsolation(level IsolationLevel) Option {
 	return func(o *options) { o.withTxIsolation = level }
 }
@@ -239,12 +240,12 @@ func WithNestedTransaction() Option {
 	return func(o *options) { o.withNestedTransaction = true }
 }
 
-// sqlIsolationLevel maps an [IsolationLevel] onto the database/sql level used to
-// begin the transaction.
+// SQLIsolationLevel maps an [IsolationLevel] onto the database/sql level a
+// [Driver] begins the transaction with.
 //
-// [IsolationReadOnlyDeferrable] maps to SERIALIZABLE; the READ ONLY DEFERRABLE
-// half is emitted by applyDeferrable, since database/sql cannot express it.
-func (l IsolationLevel) sqlIsolationLevel() sql.IsolationLevel {
+// [IsolationReadOnlyDeferrable] maps to SERIALIZABLE; the DEFERRABLE half is the
+// PostgreSQL driver's to emit, since database/sql cannot express it.
+func (l IsolationLevel) SQLIsolationLevel() sql.IsolationLevel {
 	switch l {
 	case IsolationReadCommitted:
 		return sql.LevelReadCommitted

@@ -34,10 +34,26 @@ of `KeyRepository.AddVersion` (branch `benchmark/comparing-with-raw-gorm`) put t
 wrapper's cost at about 7 µs of CPU and one extra round trip per transaction. The
 cost was acceptable; the maintenance of a second CRUD API over GORM was not.
 
-**Import policy.** `internal/db` may import `internal/errors`, the stdlib,
-`gorm.io/*`, the two GORM drivers, `mattn/go-sqlite3` (error classification only,
-§5) and a migration library (§7). It must not import any domain package (`key`,
+**Import policy.** `internal/db` may import `internal/errors`, the stdlib and
+`gorm.io/gorm`, and **no database driver**. Each dialect lives in its own package,
+which is the only place its driver is named:
+
+| Package | Links | Provides |
+|---|---|---|
+| `internal/db` | `gorm.io/gorm` | `Handle`, `DB`, `New(ctx, Driver, …)`, `DoTx`, `Execute`, options, breaker, logger, dialect-free error classification, `CheckRows`, the `Driver` interface |
+| `internal/db/postgres` | `gorm.io/driver/postgres` (pgx) | `Open(ctx, dsn, …)`, `NewDriver(dialector)`, SQLSTATE classification, `DEFERRABLE` |
+| `internal/db/sqlite` | `gorm.io/driver/sqlite` (`mattn/go-sqlite3`, cgo) | `Open(ctx, dsn, …)`, `NewDriver(dialector)`, result-code classification, isolation refusal, `query_only` read-only enforcement; the production configuration of §3.2 |
+
+A binary links a driver only by importing its dialect package, so a build that
+never opens SQLite carries no SQLite driver, and the Vault-plugin build, which
+stores through `logical.Storage`, carries neither. Repositories depend on
+`internal/db` only. None of these packages imports a domain package (`key`,
 `policy`, `provider`, `service`, `app`, `template`, `storage`).
+
+`mattn/go-sqlite3` is named in `internal/db/sqlite` alone, to read
+`sqlite3.Error.Code`; PostgreSQL's SQLSTATE is read through the structural
+`interface{ SQLState() string }`, so no pgx type is named. A change of SQLite
+driver means revisiting `internal/db/sqlite` only.
 
 ---
 
@@ -91,18 +107,34 @@ anything else.
 goroutine, a closure that outlives the call) bypasses the breaker, the timeout and
 the transaction boundary.
 
-### 3.1 `DB`
+### 3.1 `DB` and `Driver`
 
 | Element | Role |
 |---|---|
-| `Open(ctx, dialect, dsn, opt...)` | Build the dialector, configure it (§3.2), open, ping. Returns a live `*DB` or an error. |
-| `New(ctx, dialector, opt...)` | As `Open`, with a caller-built dialector (tests, custom drivers). |
+| `postgres.Open(ctx, dsn, opt...)` / `sqlite.Open(ctx, dsn, opt...)` | Build the dialect's driver, configure it (§3.2), open, ping. Returns a live `*DB` or an error. |
+| `db.New(ctx, driver, opt...)` | The constructor both call. Takes any `Driver`, so a caller can supply a hand-built dialector through `NewDriver` (tests, an existing `*sql.DB`). |
 | `Ping(ctx)` | A real round trip under the breaker, for health checks. |
 | `Close()` | Release the pool, and on SQLite the file lock. |
+| `Underlying()` | The pool's `*gorm.DB`, outside the breaker, timeout and translation, for migration and test arrangement. Repositories use `Execute`. |
 | `Migrate(ctx, migrations...)` | Apply pending migrations once (§7). |
 | `TryAdvisoryLock` / `AdvisoryLock` | Cross-process mutual exclusion (§3.3). |
 
-### 3.2 Dialect configuration owned by `Open`
+`Driver` is the seam a dialect implements; the layer holds the one it was opened
+with, which is what scopes error classification to that dialect by construction:
+
+```go
+type Driver interface {
+    Dialect() Dialect                         // reported by Handle.Dialect
+    Dialector() gorm.Dialector
+    ClassifyError(err error) errors.Code      // the dialect's vocabulary, or CodeUnknown
+    CheckTxOptions(ctx, TxOptions) error      // refuse what the dialect cannot provide
+    SQLTxOptions(TxOptions) *sql.TxOptions    // what BEGIN carries
+    AfterBegin(ctx, tx *gorm.DB, TxOptions) error // DEFERRABLE, query_only
+    BeforeEnd(ctx, tx *gorm.DB, TxOptions) error  // undo connection-level state
+}
+```
+
+### 3.2 Dialect configuration owned by each dialect package
 
 The layer, not the DSN author, sets what correctness depends on, and checks at
 startup that it took effect.
@@ -371,8 +403,10 @@ statement that affected zero rows, which only the repository can interpret.
 of work with backoff is the right response, which is why it shares the retryable
 code with PostgreSQL's serialization failure.
 
-`mattn/go-sqlite3` is named in `errors.go` only, to read `sqlite3.Error.Code`. A
-change of SQLite driver means revisiting that one function.
+Classification runs in three stages: GORM sentinels, then the handle's
+`Driver.ClassifyError`, then transport and context conditions. `CheckRows`
+returns a statement error untranslated, since it is called inside `Execute`,
+which translates what its function returns.
 
 ### 5.2 Portability between dialects
 
@@ -497,6 +531,7 @@ Seeding of reference rows is an ordinary migration using
 | Read replicas: `WithReadReplicas`, `WithPrimary`, `WithLSNWait` | Mode 1 D9: read replicas are never used on the crypto path. Console reads may use one later, without routing inside the layer. |
 | `SwapSafeDB` | Not required by Mode 1. `WithConnMaxLifetime` covers credential rotation and failover. |
 | `Escape` | Superseded by `Execute`, which is now the normal path rather than a hatch. |
+| `db.Open(ctx, dialect, dsn)`, and the two GORM drivers imported by the core | Every binary linked both drivers. Each dialect now has its own package and `Open` (§1), and the core takes a `Driver`. |
 | `PreMigrationHook`, `WithMigrationLock` as options | The migration runner owns its lock (§7). A pre-migration check is code in the migration itself. |
 | SQLite as a test-only dialect | SQLite is a production dialect (§2). |
 | One timestamp per transaction (the transaction start time, read with `SELECT CURRENT_TIMESTAMP` on PostgreSQL) | It existed for the oplog hash chain, which is removed. Rows now take statement time from the process clock (§4.4): no round trip, fresh on every retry, and no backwards `update_time` from a transaction that began earlier but wrote later. |

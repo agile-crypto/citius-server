@@ -4,54 +4,10 @@ import (
 	"context"
 	"time"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
-
-const unknownDialect = "unknown"
-
-// Dialect is the database dialect in use. It selects dialect-specific behaviour
-// (error vocabulary, isolation support, read-only enforcement).
-type Dialect int
-
-const (
-	DialectUnknown  Dialect = iota
-	DialectPostgres         // PostgreSQL
-	DialectSQLite           // SQLite
-)
-
-var DialectStrings = map[Dialect]string{
-	DialectUnknown:  unknownDialect,
-	DialectPostgres: postgres.Dialector{}.Name(),
-	DialectSQLite:   sqlite.Dialector{}.Name(),
-}
-
-var DialectValues = func() map[string]Dialect {
-	m := make(map[string]Dialect, len(DialectStrings))
-	for k, v := range DialectStrings {
-		m[v] = k
-	}
-	return m
-}()
-
-// String returns the dialect name, or "unknown" if the name is not recognized.
-func (d Dialect) String() string {
-	if s, ok := DialectStrings[d]; ok {
-		return s
-	}
-	return unknownDialect
-}
-
-// ReadDialect returns the Dialect for a GORM dialector name, or DialectUnknown.
-func ReadDialect(s string) Dialect {
-	if d, ok := DialectValues[s]; ok {
-		return d
-	}
-	return DialectUnknown
-}
 
 // DB owns the connection pool and implements [Handle].
 //
@@ -65,20 +21,23 @@ func ReadDialect(s string) Dialect {
 type DB struct {
 	// underlying is the pool, or the transaction on a transaction-scoped handle.
 	underlying *gorm.DB
-	// dialect is the active dialect.
-	dialect Dialect
+	// driver supplies everything dialect-specific.
+	driver Driver
 	// opts is resolved once at construction and immutable after.
 	opts options
 	// tx is non-nil exactly on a transaction-scoped handle.
 	tx *txConfig
 }
 
-// Open opens a database connection and returns a ready [DB].
+// New opens a database connection through driver and returns a ready [DB].
 //
-// If dialect is [DialectPostgres], dsn must be a PostgreSQL connection string. If
-// dialect is [DialectSQLite], dsn must be a SQLite file DSN.
+// Applications call the dialect package's Open (internal/db/postgres,
+// internal/db/sqlite), which builds the driver and calls New; New itself names no
+// database driver.
 //
-// It behaves as [New] but builds the dialector from dialect and dsn.
+// It configures GORM (UTC clock, error translation, the slog logger), the
+// connection pool, and confirms connectivity with [DB.Ping] before returning, so
+// a non-nil DB is always a live one.
 //
 // Available options:
 //   - [WithMaxOpenConns], [WithMaxIdleConns], [WithConnMaxLifetime] — pool.
@@ -87,40 +46,19 @@ type DB struct {
 //   - [WithSlowQueryThreshold] — Warn-level logging above this duration.
 //   - [WithDebug]              — verbose per-statement logging.
 //   - [WithQueryTimeout]       — default per-call deadline.
-func Open(ctx context.Context, dialect Dialect, dsn string, opt ...Option) (*DB, error) {
-	const op errors.Op = "db.Open"
-	switch dialect {
-	case DialectPostgres:
-		return New(ctx, postgres.New(postgres.Config{DSN: dsn}), opt...)
-	case DialectSQLite:
-		return New(ctx, sqlite.New(sqlite.Config{DSN: dsn}), opt...)
-	default:
-		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "unsupported database name")
-	}
-}
-
-// New opens a database connection over dialector and returns a ready [DB].
-//
-// It configures GORM (UTC clock, error translation, the slog logger), the
-// connection pool, and confirms connectivity with [DB.Ping] before returning, so
-// a non-nil DB is always a live one.
-//
-// Available options: as [Open].
-func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, error) {
+func New(ctx context.Context, driver Driver, opt ...Option) (*DB, error) {
 	const op errors.Op = "db.New"
 
-	if dialector == nil {
-		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "dialector must not be nil")
+	if driver == nil || driver.Dialector() == nil {
+		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "driver must not be nil")
 	}
-	dialect := ReadDialect(dialector.Name())
-	if dialect == DialectUnknown {
-		return nil, errors.New(ctx, op, errors.CodeInvalidArgument,
-			"unsupported dialector name %q", dialector.Name())
+	if driver.Dialect() == DialectUnknown {
+		return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "driver reports an unknown dialect")
 	}
 
 	opts := getOpts(opt...)
 
-	gormDB, err := gorm.Open(dialector, &gorm.Config{
+	gormDB, err := gorm.Open(driver.Dialector(), &gorm.Config{
 		Logger: newGORMLogger(opts.withLogger, opts.withSlowQueryThreshold, opts.withDebug),
 
 		// One UTC clock for GORM's own timestamps (autoCreateTime, autoUpdateTime).
@@ -128,7 +66,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 
 		// Let the dialector fold driver-specific unique and foreign-key codes
 		// onto gorm.ErrDuplicatedKey / gorm.ErrForeignKeyViolated, which
-		// classifyDriverError reads without importing the driver.
+		// classifyError reads without knowing the driver.
 		TranslateError: true,
 
 		// DisableNestedTransaction is deliberately left at its default (false):
@@ -136,12 +74,12 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		// once enabled it cannot be turned off per call.
 	})
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, dialect, err)
+		return nil, wrapError(ctx, op, driver, err)
 	}
 
 	sqlDB, err := gormDB.DB()
 	if err != nil {
-		return nil, wrapErrorIfNotNil(ctx, op, dialect, err)
+		return nil, wrapError(ctx, op, driver, err)
 	}
 	if opts.withMaxOpenConns > 0 {
 		sqlDB.SetMaxOpenConns(opts.withMaxOpenConns)
@@ -153,7 +91,7 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 		sqlDB.SetConnMaxLifetime(opts.withConnMaxLifetime)
 	}
 
-	db := newDB(gormDB, dialect, opts, nil)
+	db := newDB(gormDB, driver, opts, nil)
 
 	if err := db.Ping(ctx); err != nil {
 		_ = db.Close()
@@ -164,8 +102,8 @@ func New(ctx context.Context, dialector gorm.Dialector, opt ...Option) (*DB, err
 
 // newDB wraps an existing GORM handle without opening a connection or touching
 // pool configuration. It is the constructor of transaction-scoped handles.
-func newDB(gormDB *gorm.DB, dialect Dialect, opts options, tx *txConfig) *DB {
-	return &DB{underlying: gormDB, dialect: dialect, opts: opts, tx: tx}
+func newDB(gormDB *gorm.DB, driver Driver, opts options, tx *txConfig) *DB {
+	return &DB{underlying: gormDB, driver: driver, opts: opts, tx: tx}
 }
 
 // Ping verifies that the database is reachable with a real round trip, under the
@@ -180,9 +118,9 @@ func (db *DB) Ping(ctx context.Context, opt ...Option) error {
 	return db.guard(ctx, op, opts, func(ctx context.Context) error {
 		sqlDB, err := db.underlying.DB()
 		if err != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dialect, err)
+			return wrapError(ctx, op, db.driver, err)
 		}
-		return wrapErrorIfNotNil(ctx, op, db.dialect, sqlDB.PingContext(ctx))
+		return wrapError(ctx, op, db.driver, sqlDB.PingContext(ctx))
 	})
 }
 
@@ -193,9 +131,9 @@ func (db *DB) Close() error {
 
 	sqlDB, err := db.underlying.DB()
 	if err != nil {
-		return wrapErrorIfNotNil(ctx, op, db.dialect, err)
+		return wrapError(ctx, op, db.driver, err)
 	}
-	return wrapErrorIfNotNil(ctx, op, db.dialect, sqlDB.Close())
+	return wrapError(ctx, op, db.driver, sqlDB.Close())
 }
 
 // Execute implements [Handle.Execute].
@@ -208,7 +146,7 @@ func (db *DB) Execute(ctx context.Context, fn func(tx *gorm.DB) error, opt ...Op
 	opts := getOptsFrom(db.opts, opt...)
 
 	return db.guard(ctx, op, opts, func(ctx context.Context) error {
-		return wrapErrorIfNotNil(ctx, op, db.dialect, fn(db.underlying.WithContext(ctx)))
+		return wrapError(ctx, op, db.driver, fn(db.underlying.WithContext(ctx)))
 	})
 }
 
@@ -216,7 +154,14 @@ func (db *DB) Execute(ctx context.Context, fn func(tx *gorm.DB) error, opt ...Op
 func (db *DB) IsTx() bool { return db.tx != nil }
 
 // Dialect implements [Handle.Dialect].
-func (db *DB) Dialect() Dialect { return db.dialect }
+func (db *DB) Dialect() Dialect { return db.driver.Dialect() }
+
+// Underlying returns the connection pool's *gorm.DB, outside the circuit
+// breaker, the query timeout and error translation.
+//
+// It exists for setup that is not a unit of work — schema migration, test
+// arrangement — and for the dialect packages. Repositories use [Handle.Execute].
+func (db *DB) Underlying() *gorm.DB { return db.underlying }
 
 // guard runs fn under the per-call deadline and the circuit breaker, the two
 // steps every operation shares.

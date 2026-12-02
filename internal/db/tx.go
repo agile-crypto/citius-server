@@ -176,14 +176,16 @@ func (db *DB) DoTx(ctx context.Context, handler TxHandler, opt ...Option) error 
 func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) error {
 	const op errors.Op = "db.(DB).runInTx"
 
-	if err := db.checkTxOptionsSupport(ctx, op, opts); err != nil {
-		return err
+	txOpts := TxOptions{
+		Isolation: opts.withTxIsolation,
+		ReadOnly:  opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable,
 	}
-
-	readOnly := opts.withReadOnly || opts.withTxIsolation == IsolationReadOnlyDeferrable
+	if err := db.driver.CheckTxOptions(ctx, txOpts); err != nil {
+		return errors.Wrap(ctx, op, err)
+	}
 	nested := db.IsTx() && opts.withNestedTransaction
 
-	tx, rollbackFn, err := db.beginAttempt(ctx, op, opts, nested, readOnly)
+	tx, rollbackFn, err := db.beginAttempt(ctx, op, txOpts, nested)
 	if err != nil {
 		return err
 	}
@@ -201,7 +203,7 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 		}
 	}()
 
-	err = db.runHandler(ctx, tx, op, opts, readOnly && !nested, handler)
+	err = db.runHandler(ctx, tx, op, txOpts, handler)
 	panicked = false
 
 	if err != nil {
@@ -213,12 +215,12 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 	}
 
 	if !nested {
-		if err := db.endSQLiteReadOnly(ctx, op, tx, readOnly); err != nil {
+		if err := db.driver.BeforeEnd(ctx, tx, txOpts); err != nil {
 			_ = rollbackFn()
-			return err
+			return wrapError(ctx, op, db.driver, err)
 		}
 		if err := tx.Commit().Error; err != nil {
-			return wrapErrorIfNotNil(ctx, op, db.dialect, err)
+			return wrapError(ctx, op, db.driver, err)
 		}
 	}
 	return nil
@@ -226,69 +228,43 @@ func (db *DB) runInTx(ctx context.Context, handler TxHandler, opts options) erro
 
 // beginAttempt opens one attempt: a SAVEPOINT when nested, BEGIN otherwise. It
 // returns the transaction's *gorm.DB and the function that undoes the attempt.
-func (db *DB) beginAttempt(ctx context.Context, op errors.Op, opts options, nested, readOnly bool) (*gorm.DB, func() error, error) {
+func (db *DB) beginAttempt(ctx context.Context, op errors.Op, txOpts TxOptions, nested bool) (*gorm.DB, func() error, error) {
 	tx := db.underlying.WithContext(ctx)
 
 	if nested {
 		spName := fmt.Sprintf("sp_%d", new(maphash.Hash).Sum64())
 		tx = tx.SavePoint(spName)
 		if tx.Error != nil {
-			return nil, nil, wrapErrorIfNotNil(ctx, op, db.dialect, tx.Error)
+			return nil, nil, wrapError(ctx, op, db.driver, tx.Error)
 		}
 		return tx, func() error { return tx.RollbackTo(spName).Error }, nil
 	}
 
-	sqlTxOpts := &sql.TxOptions{
-		Isolation: opts.withTxIsolation.sqlIsolationLevel(),
-		ReadOnly:  readOnly,
-	}
-	if db.dialect == DialectSQLite {
-		// The SQLite driver accepts these and then ignores them: isolation is
-		// always serializable there, and read-only is enforced with query_only
-		// instead (see runHandler).
-		sqlTxOpts = &sql.TxOptions{}
-	}
-	tx = tx.Begin(sqlTxOpts)
+	tx = tx.Begin(db.driver.SQLTxOptions(txOpts))
 	if tx.Error != nil {
-		return nil, nil, wrapErrorIfNotNil(ctx, op, db.dialect, tx.Error)
+		return nil, nil, wrapError(ctx, op, db.driver, tx.Error)
 	}
 	return tx, func() error {
-		// Clear query_only before the connection goes back to the pool: the
-		// pragma belongs to the connection, not to the transaction.
-		resetErr := db.endSQLiteReadOnly(ctx, op, tx, readOnly)
+		// Undo connection-level state before the connection goes back to the
+		// pool (SQLite's query_only), then roll back.
+		resetErr := db.driver.BeforeEnd(ctx, tx, txOpts)
 		return stderrors.Join(tx.Rollback().Error, resetErr)
 	}, nil
 }
 
-// runHandler prepares the transaction (DEFERRABLE, SQLite read-only) and runs the
-// handler on the transaction-scoped handle. A nested transaction keeps the outer
+// runHandler prepares a new transaction through the driver and runs the handler
+// on the transaction-scoped handle. A nested transaction keeps the outer
 // transaction's configuration.
-func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, opts options, beginReadOnly bool, handler TxHandler) error {
+func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, txOpts TxOptions, handler TxHandler) error {
 	cfg := db.tx
 	if cfg == nil {
-		if err := applyDeferrable(ctx, op, tx, db.dialect, opts); err != nil {
-			return err
-		}
-		if beginReadOnly && db.dialect == DialectSQLite {
-			if err := tx.Exec("PRAGMA query_only = ON").Error; err != nil {
-				return wrapErrorIfNotNil(ctx, op, db.dialect, err)
-			}
+		if err := db.driver.AfterBegin(ctx, tx, txOpts); err != nil {
+			return wrapError(ctx, op, db.driver, err)
 		}
 		cfg = &txConfig{}
 	}
-	txHandle := newDB(tx, db.dialect, db.opts, cfg)
-	return wrapErrorIfNotNil(ctx, op, db.dialect, handler(ctx, txHandle))
-}
-
-// endSQLiteReadOnly clears query_only before COMMIT or ROLLBACK. The pragma is a
-// property of the connection, not of the transaction, so leaving it set would
-// make the pooled connection read-only for its next user. PRAGMA is not
-// transactional in SQLite, so it runs while the transaction is still open.
-func (db *DB) endSQLiteReadOnly(ctx context.Context, op errors.Op, tx *gorm.DB, readOnly bool) error {
-	if !readOnly || db.dialect != DialectSQLite {
-		return nil
-	}
-	return wrapErrorIfNotNil(ctx, op, db.dialect, tx.Exec("PRAGMA query_only = OFF").Error)
+	txHandle := newDB(tx, db.driver, db.opts, cfg)
+	return wrapError(ctx, op, db.driver, handler(ctx, txHandle))
 }
 
 // newRollbackFailure reports two failures as one error: cause, which ended the
@@ -328,41 +304,6 @@ func (db *DB) logRollbackFailure(ctx context.Context, err error) {
 		return
 	}
 	db.opts.withLogger.ErrorContext(ctx, LogMsgRollbackFailed, logAttrError, err.Error())
-}
-
-// checkTxOptionsSupport refuses transaction options the active dialect cannot
-// honour, rather than letting them be accepted and ignored.
-//
-// SQLite's driver accepts every sql.IsolationLevel while implementing only its
-// own serializable behaviour, so a silently dropped level would leave a caller
-// believing a guarantee was in force.
-func (db *DB) checkTxOptionsSupport(ctx context.Context, op errors.Op, opts options) error {
-	switch db.dialect {
-	case DialectPostgres:
-		return nil
-	case DialectSQLite:
-		switch opts.withTxIsolation {
-		case IsolationDefault, IsolationSerializable:
-			return nil
-		default:
-			return errors.New(ctx, op, errors.CodeNotImplemented,
-				"isolation level %d is not supported by dialect %q",
-				opts.withTxIsolation, db.dialect)
-		}
-	default:
-		return errors.New(ctx, op, errors.CodeInternal, "unsupported database name: %q", db.dialect)
-	}
-}
-
-// applyDeferrable emits SET TRANSACTION for [IsolationReadOnlyDeferrable].
-// database/sql cannot express DEFERRABLE, and PostgreSQL requires it before the
-// transaction's first query, which is where this runs.
-func applyDeferrable(ctx context.Context, op errors.Op, tx *gorm.DB, dialect Dialect, opts options) error {
-	if opts.withTxIsolation != IsolationReadOnlyDeferrable || dialect != DialectPostgres {
-		return nil
-	}
-	res := tx.Exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
-	return wrapErrorIfNotNil(ctx, op, dialect, res.Error)
 }
 
 // txConfig marks a transaction-scoped handle: its presence is what [DB.IsTx]
