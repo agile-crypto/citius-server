@@ -348,8 +348,7 @@ in a native time column:
 |---|---|
 | `Value()` (`driver.Valuer`) | NULL for a nil or empty value; otherwise the time in **UTC, truncated to the microsecond** |
 | `Scan()` (`sql.Scanner`) | Accepts `time.Time` and the text forms SQLite returns; **any other input is an error**, never a silent no-op |
-| `GormDataType()` | Reports a time type, which is what makes GORM's `autoCreateTime` / `autoUpdateTime` stamp the field |
-| `GormDBDataType()` | `timestamptz` on PostgreSQL, `datetime` on SQLite |
+| `GormDataType()` | Reports a time type: what makes GORM's `autoCreateTime` / `autoUpdateTime` stamp the field, and what each dialect maps to its time column (`timestamptz` on PostgreSQL, `datetime` on SQLite) |
 | `New(t)`, `Now()` | Build a value already normalized, so the value in memory equals the value stored |
 
 Microseconds is PostgreSQL's `timestamptz` precision; normalizing on write on both
@@ -364,10 +363,14 @@ compares instants correctly whatever zone the argument carries.
 not go through a model (raw SQL, `Exec`) do not stamp, and must set `update_time`
 explicitly. Nullable times (`destroy_time`, `expire_time`) carry no tag.
 
-`internal/core/timestamp` is a leaf: it imports the standard library, the
-protobuf runtime, `internal/errors` and `gorm.io/gorm` (not a driver and not the
-storage layer), enforced by the `core-timestamp-is-leaf` lint rule. A stored value
-that does not scan as a time is `CodeDataLoss`.
+`internal/core/timestamp` is a leaf: it imports the standard library
+(`database/sql/driver`, interfaces only), the protobuf runtime and
+`internal/errors`, and **not GORM**: GORM's interface is satisfied by method
+signature alone, so the store messages do not pull GORM into binaries that never
+store through it (the Vault plugin). The `core-timestamp-is-leaf` lint rule
+enforces this. The column type is the dialect's mapping of GORM's `time`; in
+production it is written in the migrations (§7). A stored value that does not scan
+as a time is `CodeDataLoss`.
 
 ---
 

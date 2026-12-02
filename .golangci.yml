@@ -43,9 +43,9 @@ linters:
             - github.com/agile-crypto/citius-server/gen/go
             - google.golang.org/protobuf
         # core/timestamp/ is the time type of persisted store messages. It is a
-        # leaf like core/, and additionally implements GORM's data-type
-        # interfaces, so it may import gorm (not a driver, not the db layer).
-        # Generated code is generated: timestamp.pb.go imports only protobuf.
+        # leaf like core/. It implements GORM's data-type interface by method
+        # signature only, and must not import gorm: binaries that never store
+        # through GORM (the Vault plugin) must not link it.
         core-timestamp-is-leaf:
           list-mode: strict
           files:
@@ -54,7 +54,6 @@ linters:
           allow:
             - $gostd
             - google.golang.org/protobuf
-            - gorm.io/gorm
             - github.com/agile-crypto/citius-server/internal/errors
         # db/ is the dialect-free storage core: no database driver, so a binary
         # links a driver only by importing internal/db/postgres or

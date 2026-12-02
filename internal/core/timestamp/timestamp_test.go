@@ -3,7 +3,9 @@ package timestamp
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 var paris = time.FixedZone("CET", 3600)
@@ -89,6 +92,28 @@ func TestProtoRoundTrip(t *testing.T) {
 	var out Timestamp
 	require.NoError(t, proto.Unmarshal(b, &out))
 	require.Equal(t, in.AsTime(), out.AsTime())
+}
+
+// GormDataType is written as a string literal so the package need not import
+// GORM. This pins it to GORM's own constant, and checks that the type satisfies
+// GORM's interface: a GORM upgrade that renamed the constant or changed the
+// interface would otherwise stop the autoCreateTime/autoUpdateTime stamping
+// silently, since GORM ignores a type that does not match.
+func TestGormDataType_MatchesGORMSchema(t *testing.T) {
+	var dt schema.GormDataTypeInterface = (*Timestamp)(nil)
+	require.Equal(t, string(schema.Time), dt.GormDataType())
+}
+
+// The package must not link GORM or database/sql: store messages embed this
+// type, and the Vault plugin must not link GORM through them. Only
+// database/sql/driver (interfaces) is allowed.
+func TestDependencies_NoGORM(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", ".").Output()
+	require.NoError(t, err)
+	for _, dep := range strings.Fields(string(out)) {
+		require.False(t, strings.HasPrefix(dep, "gorm.io/"), "links %s", dep)
+		require.NotEqual(t, "database/sql", dep, "links database/sql")
+	}
 }
 
 // ---------------------------------------------------------------------------

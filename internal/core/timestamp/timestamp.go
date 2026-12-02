@@ -7,8 +7,14 @@
 //
 //   - [Timestamp.Value] and [Timestamp.Scan] (driver.Valuer, sql.Scanner);
 //   - [Timestamp.GormDataType], which reports a time type, so that GORM's
-//     autoCreateTime and autoUpdateTime tags stamp the field;
-//   - [Timestamp.GormDBDataType], the column type per dialect.
+//     autoCreateTime and autoUpdateTime tags stamp the field, and so that each
+//     dialect maps the column to its time type (timestamptz on PostgreSQL,
+//     datetime on SQLite).
+//
+// The package imports neither GORM nor database/sql: GORM's interfaces are
+// satisfied by method signature alone, so a binary that never stores through
+// GORM (the Vault plugin) does not link it. driver.Valuer comes from
+// database/sql/driver, a package of interfaces only.
 //
 // Values are stored in UTC, truncated to the microsecond: the precision of a
 // PostgreSQL timestamptz. Truncating on write, on both dialects, makes the value
@@ -24,8 +30,6 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
-	"gorm.io/gorm"
-	"gorm.io/gorm/schema"
 
 	"github.com/agile-crypto/citius-server/internal/errors"
 )
@@ -117,32 +121,16 @@ func (ts *Timestamp) scanText(s string) error {
 		"cannot parse %q as a timestamp", s)
 }
 
-// GormDataType reports a time type. Besides the column type, it is what makes
-// GORM treat the field as a time for autoCreateTime and autoUpdateTime: GORM
-// stamps the field by passing a time.Time to [Timestamp.Scan].
+// GormDataType reports a time type, as GORM's GormDataTypeInterface asks. It is
+// what makes GORM treat the field as a time for autoCreateTime and
+// autoUpdateTime (GORM stamps the field by passing a time.Time to
+// [Timestamp.Scan]), and what each dialect maps to its time column type.
 func (*Timestamp) GormDataType() string {
-	return string(schema.Time)
-}
-
-// GormDBDataType returns the column type for the active dialect: timestamptz on
-// PostgreSQL, so the column keeps its time-zone meaning; datetime on SQLite, a
-// declared type the driver reads back as a time.
-func (*Timestamp) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	switch db.Name() {
-	case "postgres":
-		return "timestamptz"
-	case "sqlite":
-		return "datetime"
-	default:
-		return ""
-	}
+	return "time"
 }
 
 func normalize(t time.Time) time.Time {
 	return t.UTC().Truncate(Precision)
 }
 
-var (
-	_ driver.Valuer                = (*Timestamp)(nil)
-	_ schema.GormDataTypeInterface = (*Timestamp)(nil)
-)
+var _ driver.Valuer = (*Timestamp)(nil)
