@@ -1,11 +1,12 @@
 # Server — Makefile
 #
 # Targets:
-#   ci          — CI entry point: lint + test-race + smoke (merge gate)
+#   ci          — CI entry point: lint + test-race + test-vault + smoke (merge gate)
 #   build       — compile all internal packages
 #   docker-build — build the local citius-server container image
 #   test        — run all tests (no race detector)
 #   test-race   — run all tests with race detector
+#   test-vault  — run the Vault-plugin tests (vault_plugin build tag)
 #   test-cover  — run tests with coverage report
 #   smoke       — run smoke tests under test/smoke/...
 #   vet         — go vet
@@ -22,7 +23,7 @@
 #   zitadel-up-server — boot Zitadel with the containerized Citius server
 #   hooks       — install .githooks/ as the local git hooks directory (run once per clone)
 
-.PHONY: help build docker-build test test-race test-cover smoke vet lint lint-go lint-proto
+.PHONY: help build docker-build test test-race test-vault test-cover smoke vet lint lint-go lint-proto
 .PHONY: fmt proto generate clean ci test-pkg run run-dev run-dev-tls hooks _hooks-check
 .PHONY: zitadel-up zitadel-up-server zitadel-up-dev zitadel-down zitadel-reset zitadel-reset-dev zitadel-nuke zitadel-env zitadel-login zitadel-login-all zitadel-smoke test-integration-auth-e2e test-integration-auth-human-e2e test-integration-auth-e2e-macos-podman
 .PHONY: proto-update-api
@@ -79,7 +80,7 @@ export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_PREFIX)/lib64 $(CGO_LDFLAGS)
 # ---------------------------------------------------------------------------
 # CI gate — MUST pass before merge
 # ---------------------------------------------------------------------------
-ci: _hooks-check lint test-race smoke ## CI entry point: lint + test-race + smoke (merge gate)
+ci: _hooks-check lint test-race test-vault smoke ## CI entry point: lint + test-race + test-vault + smoke (merge gate)
 
 # Warn (not fail) if the git hooks have not been installed in this clone.
 _hooks-check:
@@ -148,6 +149,10 @@ test-race: ## Run all unit tests with the race detector
 	# setup-auth is its own module, outside go.work.
 	cd bootstrap/zitadel/setup-auth && GOWORK=off go test ./... -race -count=1
 
+test-vault: ## Run the Vault-plugin tests (vault_plugin build tag) in vault-storage
+	# vault-storage/app and vault-storage/integration only build with the tag.
+	go test -tags vault_plugin ./vault-storage/... -race -count=1
+
 test-cover: ## Run tests and generate HTML coverage report
 	go test ./internal/... ./vault-storage/... -coverprofile=coverage.out -count=1
 	go tool cover -html=coverage.out -o coverage.html
@@ -207,10 +212,11 @@ API_REPO_URL := git@github.ibm.com:citius/api.git
 PROTO_PACKAGES := messages,services,types
 PROTO_FOLDER := proto
 TMP_DIR_PROTO := tmp_proto
+BRANCH := dev/policy-content-listing
 
+API_MODULE := github.com/agile-crypto/citius-api-go
 proto-update-api: ## Update the API proto definitions to match the latest version of the API specification (as defined by the main branch of the API repo)
-	@bash scripts/update_api_proto.sh "$(API_REPO_URL)" "$(MODULE)" "$(PROTO_PACKAGES)" "$(PROTO_FOLDER)" "$(TMP_DIR_PROTO)"
-
+	@bash scripts/update_api_proto.sh "$(API_REPO_URL)" "$(BRANCH)" "$(API_MODULE)" "$(PROTO_PACKAGES)" "$(PROTO_FOLDER)" "$(TMP_DIR_PROTO)"
 # ---------------------------------------------------------------------------
 # Go generate
 # ---------------------------------------------------------------------------
@@ -312,7 +318,7 @@ test-integration-auth-human-e2e: ## Run auth E2E with hosted-login tokens for al
 	@$(MAKE) test-integration-auth-e2e HUMAN_AUTH_ENV='CITIUS_CISO_TOKEN_FILE=$(abspath $(ZITADEL_DIR)/tokens/citius-ciso.token) CITIUS_PRODUCER_TOKEN_FILE=$(abspath $(ZITADEL_DIR)/tokens/citius-producer.token) CITIUS_CONSUMER_TOKEN_FILE=$(abspath $(ZITADEL_DIR)/tokens/citius-consumer.token)'
 
 test-integration-auth-e2e-macos-podman: ## One-shot (macOS/Podman): start caas-server via scripts/run_server.sh, run auth integration suite, tear server down
-	@test -f $(ZITADEL_ENV_FILE) || (echo "ERROR: $(ZITADEL_ENV_FILE) not found - run 'ENGINE=PODMAN make zitadel-up' first" && exit 1)
+	@test -f $(ZITADEL_ENV_FILE) || (echo "ERROR: $(ZITADEL_ENV_FILE) not found - run 'ENGINE=podman make zitadel-up' first" && exit 1)
 	@bash -c '\
 	  set -e; \
 	  bash ./scripts/run_server.sh & \

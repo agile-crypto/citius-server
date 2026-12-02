@@ -3,18 +3,18 @@ package server
 import (
 	"context"
 
-	"github.com/hashicorp/vault/sdk/logical"
+	"github.com/agile-crypto/citius-core/storage"
 
 	core "github.com/agile-crypto/citius-core"
 	engerr "github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-core/policy"
-	"github.com/agile-crypto/citius-core/service"
+	cryptosvc "github.com/agile-crypto/citius-core/service/crypto"
+	keysvc "github.com/agile-crypto/citius-core/service/key"
 	cryptohandler "github.com/agile-crypto/citius-server/internal/grpc/crypto"
 	discogrpc "github.com/agile-crypto/citius-server/internal/grpc/discovery"
 	keymgmthandler "github.com/agile-crypto/citius-server/internal/grpc/keymanagement"
 	policyhandler "github.com/agile-crypto/citius-server/internal/grpc/policy"
 	providergrpc "github.com/agile-crypto/citius-server/internal/grpc/provider"
-	"github.com/agile-crypto/citius-server/internal/storage"
 )
 
 // TestableHandler wraps a Handler with access to a shared request-scoped
@@ -33,8 +33,8 @@ type TestableHandler struct {
 	ProviderHandler  *providergrpc.ProviderHandler
 
 	store                storage.Storage
-	keyOrchestratorFn    service.KeyOrchestratorFactory
-	cryptoOrchestratorFn service.CryptoOrchestratorFactory
+	keyOrchestratorFn    keysvc.OrchestratorFactory
+	cryptoOrchestratorFn cryptosvc.OrchestratorFactory
 	policyEngineFn       policy.EngineFactory
 }
 
@@ -46,13 +46,13 @@ func NewTestableServer(ctx context.Context, cfg Config) (*TestableHandler, error
 	const op engerr.Op = "server.NewTestableServer"
 	// Both the handler's storageFactory and SeedPolicy use the SAME
 	// InmemStorage so that policies seeded before an RPC are visible.
-	sharedStore := &logical.InmemStorage{}
+	sharedStore := &storage.InmemStorage{}
 
 	fns, err := wireFactoriesWithStorage(ctx, cfg, sharedStore, op)
 	if err != nil {
 		return nil, err
 	}
-	cryptoHandler, err := cryptohandler.New(ctx, fns.Crypto, fns.AuthorizeKey)
+	cryptoHandler, err := cryptohandler.New(ctx, fns.Crypto, fns.AuthorizeKey, fns.AuthorizePolicy)
 	if err != nil {
 		return nil, engerr.Wrap(ctx, op, err)
 	}
