@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // vetError is the error type returned by validation stubs in tests.
@@ -29,7 +27,7 @@ type stubDriver struct{ dialect Dialect }
 
 func (s stubDriver) Dialect() Dialect                              { return s.dialect }
 func (stubDriver) Dialector() gorm.Dialector                       { return nil }
-func (stubDriver) ClassifyError(error) errors.Code                 { return errors.CodeUnknown }
+func (stubDriver) ClassifyError(error) (Class, bool)               { return Class{}, false }
 func (stubDriver) CheckTxOptions(context.Context, TxOptions) error { return nil }
 func (stubDriver) SQLTxOptions(TxOptions) *sql.TxOptions           { return &sql.TxOptions{} }
 func (stubDriver) AfterBegin(context.Context, *gorm.DB, TxOptions) error {

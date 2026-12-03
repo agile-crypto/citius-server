@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/agile-crypto/citius-server/internal/errors"
+	"github.com/agile-crypto/citius-core/errors"
 )
 
 // codeOf extracts the Code an *errors.Error carries, failing the test when the
@@ -36,14 +36,21 @@ func codeOf(t *testing.T, err error) errors.Code {
 // tested in their own packages (internal/db/postgres, internal/db/sqlite).
 var drivers = []Driver{nil, stubDriver{dialect: DialectPostgres}, stubDriver{dialect: DialectSQLite}}
 
-// codeDriver classifies every error as code, to observe where the driver stage
-// sits in the order.
+// codeDriver classifies every error as code (ok false: recognizes nothing), to
+// observe where the driver stage sits in the order.
 type codeDriver struct {
 	stubDriver
 	code errors.Code
+	ok   bool
 }
 
-func (d codeDriver) ClassifyError(error) errors.Code { return d.code }
+func (d codeDriver) ClassifyError(error) (Class, bool) { return Class{Code: d.code}, d.ok }
+
+// codeOfClass returns the code classify reports, and whether it classified.
+func codeOfClass(driver Driver, err error) errors.Code {
+	c, _ := classify(driver, err)
+	return c.Code
+}
 
 // 5.1 — wrapErrorIfNotNil(nil) is nil. Every method funnels through it, so a
 // non-nil return here would turn every success into a failure.
@@ -63,7 +70,7 @@ func TestWrapError_GORMSentinels(t *testing.T) {
 	}{
 		{"ErrRecordNotFound", gorm.ErrRecordNotFound, errors.CodeNotFound},
 		{"ErrDuplicatedKey", gorm.ErrDuplicatedKey, errors.CodeAlreadyExists},
-		{"ErrForeignKeyViolated", gorm.ErrForeignKeyViolated, errors.CodeForeignKeyViolated},
+		{"ErrForeignKeyViolated", gorm.ErrForeignKeyViolated, errors.CodeFailedPrecondition},
 		{"ErrInvalidData", gorm.ErrInvalidData, errors.CodeInvalidArgument},
 		{"ErrPrimaryKeyRequired", gorm.ErrPrimaryKeyRequired, errors.CodeInvalidArgument},
 		{"ErrModelValueRequired", gorm.ErrModelValueRequired, errors.CodeInvalidArgument},
@@ -125,7 +132,7 @@ func TestWrapError_PreservesWrappedSentinel(t *testing.T) {
 	}
 }
 
-// 5.7 — no GORM or transport input produces CodeStaleVersion: it is not
+// 5.7 — no GORM or transport input produces ErrStaleVersion: it is not
 // recognizable from an error, and only the repository may assign it (CheckRows).
 func TestWrapError_NeverProducesStaleVersion(t *testing.T) {
 	inputs := []error{
@@ -139,8 +146,8 @@ func TestWrapError_NeverProducesStaleVersion(t *testing.T) {
 	for _, driver := range drivers {
 		for _, in := range inputs {
 			got := wrapError(context.Background(), "db.test", driver, in)
-			require.NotEqual(t, errors.CodeStaleVersion, codeOf(t, got),
-				"input %v must not translate to CodeStaleVersion", in)
+			require.NotErrorIs(t, got, ErrStaleVersion,
+				"input %v must not translate to a stale version", in)
 		}
 	}
 }
@@ -148,19 +155,20 @@ func TestWrapError_NeverProducesStaleVersion(t *testing.T) {
 // 5.7b — the driver stage runs after the GORM sentinels and before the
 // transport stage, and a driver's CodeUnknown falls through.
 func TestClassifyError_DriverStageOrder(t *testing.T) {
-	dl := codeDriver{code: errors.CodeDeadlock}
+	dl := codeDriver{code: errors.CodeConflict, ok: true}
 
-	require.Equal(t, errors.CodeNotFound, classifyError(dl, gorm.ErrRecordNotFound),
+	require.Equal(t, errors.CodeNotFound, codeOfClass(dl, gorm.ErrRecordNotFound),
 		"GORM sentinels are classified before the driver")
-	require.Equal(t, errors.CodeDeadlock, classifyError(dl, context.Canceled),
+	require.Equal(t, errors.CodeConflict, codeOfClass(dl, context.Canceled),
 		"the driver is consulted before transport conditions")
-	require.Equal(t, errors.CodeDeadlock, classifyError(dl, stderrors.New("anything")))
+	require.Equal(t, errors.CodeConflict, codeOfClass(dl, stderrors.New("anything")))
 
-	unknown := codeDriver{code: errors.CodeUnknown}
-	require.Equal(t, errors.CodeUnavailable, classifyError(unknown, context.Canceled),
+	declines := codeDriver{}
+	require.Equal(t, errors.CodeUnavailable, codeOfClass(declines, context.Canceled),
 		"a driver that does not recognize the error falls through")
-	require.Equal(t, errors.CodeUnknown, classifyError(unknown, stderrors.New("anything")))
-	require.Equal(t, errors.CodeUnavailable, classifyError(nil, context.Canceled),
+	_, ok := classify(declines, stderrors.New("anything"))
+	require.False(t, ok, "a declining driver and no other stage: not classified")
+	require.Equal(t, errors.CodeUnavailable, codeOfClass(nil, context.Canceled),
 		"no driver costs the dialect stage only")
 }
 
@@ -168,15 +176,18 @@ func TestClassifyError_DriverStageOrder(t *testing.T) {
 // "database is locked" in arbitrary text would classify any error carrying that
 // phrase as a retryable serialization failure.
 func TestClassifyError_LockedMessageWithoutCode(t *testing.T) {
-	require.Equal(t, errors.CodeUnknown, classifyError(nil, stderrors.New("database is locked")))
+	_, ok := classify(nil, stderrors.New("database is locked"))
+	require.False(t, ok, "the phrase alone must not stand in for the driver's result code")
 }
 
-// 5.10 — a non-database error yields CodeUnknown, so wrapError falls back to
+// 5.10 — a non-database error is declined, so wrapError falls back to
 // CodeInternal.
 func TestClassifyError_Unrecognized(t *testing.T) {
 	for _, driver := range drivers {
-		require.Equal(t, errors.CodeUnknown, classifyError(driver, stderrors.New("something else entirely")))
-		require.Equal(t, errors.CodeUnknown, classifyError(driver, nil))
+		_, ok := classify(driver, stderrors.New("something else entirely"))
+		require.False(t, ok)
+		_, ok = classify(driver, nil)
+		require.False(t, ok)
 	}
 }
 
@@ -230,11 +241,10 @@ func TestWrapError_ContextDeadlineExceeded(t *testing.T) {
 
 // 6.1
 func TestDefaultRetryable_RetriesConflicts(t *testing.T) {
-	for _, code := range []errors.Code{
-		errors.CodeStaleVersion, errors.CodeSerializationFailure,
-		errors.CodeDeadlock,
-	} {
-		require.True(t, defaultRetryable(errWith(code)), "code %d must be retryable", code)
+	require.True(t, defaultRetryable(errWith(errors.CodeConflict)), "CodeConflict must be retryable")
+	for _, reason := range []error{ErrStaleVersion, ErrSerializationFailure, ErrDeadlock} {
+		err := errors.Wrap(context.Background(), "db.test", reason, errors.WithCode(errors.CodeConflict))
+		require.True(t, defaultRetryable(err), "%v must be retryable", reason)
 	}
 }
 
@@ -268,7 +278,7 @@ func TestIsRetryable_UsesCallerClassifier(t *testing.T) {
 	}))
 
 	require.True(t, isRetryable(opts, errWith(errors.CodeNotFound)))
-	require.False(t, isRetryable(opts, errWith(errors.CodeDeadlock)))
+	require.False(t, isRetryable(opts, errWith(errors.CodeConflict)))
 }
 
 // 6.6 — a caller classifier refusing a default-retryable error is honoured; the
@@ -276,15 +286,14 @@ func TestIsRetryable_UsesCallerClassifier(t *testing.T) {
 func TestIsRetryable_CallerClassifierCanRefuseDefault(t *testing.T) {
 	opts := getOpts(WithRetryable(func(error) bool { return false }))
 
-	require.False(t, isRetryable(opts, errWith(errors.CodeDeadlock)))
-	require.False(t, isRetryable(opts, errWith(errors.CodeStaleVersion)))
+	require.False(t, isRetryable(opts, errWith(errors.CodeConflict)))
 }
 
 // 6.7
 func TestIsRetryable_FallsBackToDefault(t *testing.T) {
 	opts := getOpts()
 
-	require.True(t, isRetryable(opts, errWith(errors.CodeSerializationFailure)))
+	require.True(t, isRetryable(opts, errWith(errors.CodeConflict)))
 	require.False(t, isRetryable(opts, errWith(errors.CodeNotFound)))
 }
 

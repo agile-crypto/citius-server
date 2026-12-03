@@ -15,8 +15,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-server/internal/db"
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // Open opens a PostgreSQL database from a connection string and returns a ready
@@ -44,11 +44,12 @@ func (d driver) Dialector() gorm.Dialector { return d.dialector }
 
 // ClassifyError reads the SQLSTATE through the structural interface
 // { SQLState() string }, which pgx's *pgconn.PgError satisfies, so this package
-// names no pgx type.
-func (driver) ClassifyError(err error) errors.Code {
+// names no pgx type. It returns false for an error that carries no SQLSTATE, or
+// one outside the vocabulary.
+func (driver) ClassifyError(err error) (db.Class, bool) {
 	var stater interface{ SQLState() string }
 	if !stderrors.As(err, &stater) {
-		return errors.CodeUnknown
+		return db.Class{}, false
 	}
 	return classifySQLState(stater.SQLState())
 }
@@ -76,36 +77,37 @@ func (driver) AfterBegin(_ context.Context, tx *gorm.DB, opts db.TxOptions) erro
 // transaction.
 func (driver) BeforeEnd(context.Context, *gorm.DB, db.TxOptions) error { return nil }
 
-// classifySQLState maps a PostgreSQL SQLSTATE to a domain code. Unlisted states
-// fall back to their class (the first two characters) where the class alone is
-// unambiguous.
-func classifySQLState(state string) errors.Code {
+// classifySQLState maps a PostgreSQL SQLSTATE to a [db.Class]: a core code,
+// and a storage reason for the conditions that have one. Unlisted states fall
+// back to their class (the first two characters) where the class alone is
+// unambiguous; anything else returns false.
+func classifySQLState(state string) (db.Class, bool) {
 	switch state {
 	case "23505": // unique_violation
-		return errors.CodeAlreadyExists
+		return db.Class{Code: errors.CodeAlreadyExists}, true
 	case "23503": // foreign_key_violation
-		return errors.CodeForeignKeyViolated
+		return db.Class{Code: errors.CodeFailedPrecondition, Reason: db.ErrForeignKeyViolated}, true
 	case "23502", "23514": // not_null_violation, check_violation
-		return errors.CodeInvalidArgument
+		return db.Class{Code: errors.CodeInvalidArgument}, true
 	case "25006": // read_only_sql_transaction: a write in a WithReadOnly transaction
-		return errors.CodeInvalidArgument
+		return db.Class{Code: errors.CodeInvalidArgument}, true
 	case "40001": // serialization_failure
-		return errors.CodeSerializationFailure
+		return db.Class{Code: errors.CodeConflict, Reason: db.ErrSerializationFailure}, true
 	case "40P01": // deadlock_detected
-		return errors.CodeDeadlock
+		return db.Class{Code: errors.CodeConflict, Reason: db.ErrDeadlock}, true
 	case "57P01", "57P02", "57P03": // admin_shutdown, crash_shutdown, cannot_connect_now
-		return errors.CodeUnavailable
+		return db.Class{Code: errors.CodeUnavailable}, true
 	}
 
 	switch {
 	case strings.HasPrefix(state, "08"): // connection exception
-		return errors.CodeUnavailable
+		return db.Class{Code: errors.CodeUnavailable}, true
 	case strings.HasPrefix(state, "53"): // insufficient resources (incl. 53100 disk full)
-		return errors.CodeDataLoss
+		return db.Class{Code: errors.CodeDataLoss}, true
 	case strings.HasPrefix(state, "58"): // system error (incl. 58030 io_error)
-		return errors.CodeDataLoss
+		return db.Class{Code: errors.CodeDataLoss}, true
 	case strings.HasPrefix(state, "XX"): // internal error (incl. XX001 data_corrupted)
-		return errors.CodeDataLoss
+		return db.Class{Code: errors.CodeDataLoss}, true
 	}
-	return errors.CodeUnknown
+	return db.Class{}, false
 }

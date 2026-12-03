@@ -9,7 +9,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/agile-crypto/citius-server/internal/errors"
+	"github.com/agile-crypto/citius-core/errors"
 	"gorm.io/gorm"
 )
 
@@ -270,18 +270,17 @@ func (db *DB) runHandler(ctx context.Context, tx *gorm.DB, op errors.Op, txOpts 
 // newRollbackFailure reports two failures as one error: cause, which ended the
 // transaction, and rbErr, the rollback that was supposed to undo it and did not.
 //
-// The two are joined, so errors.Is finds either; the join is wrapped in a node
-// carrying CodeFailedRollback, so [errors.IsFailedRollback] answers on the
-// outermost node while the other predicates still reach cause one step down.
-// cause must come first in the join.
+// cause, [ErrRollbackFailed] and rbErr are joined, so stderrors.Is finds any of
+// them: stderrors.Is(err, ErrRollbackFailed) answers "the undo may not have
+// happened", while the code predicates still read cause. cause comes first in
+// the join, so the result carries cause's code: no code is forced.
 //
-// The unit of work stays retryable on the strength of cause alone: a failed
-// rollback is nearly always a connection that died, taking the server-side
-// transaction with it. A caller who would rather not replay it says so with
-// [WithRetryable].
+// The unit of work therefore stays retryable on the strength of cause alone: a
+// failed rollback is nearly always a connection that died, taking the
+// server-side transaction with it. A caller who would rather not replay it says
+// so with [WithRetryable], testing for ErrRollbackFailed.
 func newRollbackFailure(ctx context.Context, op errors.Op, cause, rbErr error) error {
-	return errors.Wrap(ctx, op, stderrors.Join(cause, rbErr),
-		errors.WithCode(errors.CodeFailedRollback),
+	return errors.Wrap(ctx, op, stderrors.Join(cause, ErrRollbackFailed, rbErr),
 		errors.WithMessage("%s", LogMsgRollbackFailed))
 }
 

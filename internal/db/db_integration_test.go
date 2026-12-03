@@ -20,10 +20,10 @@ import (
 	gormsqlite "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-server/internal/db"
 	"github.com/agile-crypto/citius-server/internal/db/postgres"
 	"github.com/agile-crypto/citius-server/internal/db/sqlite"
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // unreachablePostgres returns a dialector for a port nothing listens on.
@@ -37,8 +37,8 @@ func unreachablePostgres(t *testing.T) db.Driver {
 // retryableErr builds an error the default classifier retries, so a handler can
 // simulate a lost race without provoking a real one.
 func retryableErr() error {
-	return errors.New(context.Background(), "h.test", errors.CodeSerializationFailure,
-		"simulated serialization failure")
+	return errors.Wrap(context.Background(), "db.test", db.ErrSerializationFailure,
+		errors.WithCode(errors.CodeConflict), errors.WithMessage("simulated serialization failure"))
 }
 
 // create inserts v through the layer.
@@ -249,7 +249,7 @@ func TestExecute_PreservesDomainCode(t *testing.T) {
 	h, _ := setupDB(t)
 
 	err := h.Execute(ctx, func(*gorm.DB) error {
-		return errors.New(ctx, "h.test", errors.CodePolicyViolation, "denied")
+		return errors.New(ctx, "db.test", errors.CodePolicyViolation, "denied")
 	})
 	require.True(t, errors.IsPolicyViolation(err), "got %v", err)
 }
@@ -408,7 +408,7 @@ func TestDoTx_RetriesStaleVersion(t *testing.T) {
 	require.NoError(t, h.DoTx(ctx, func(ctx context.Context, _ db.Handle) error {
 		calls++
 		if calls == 1 {
-			return errors.New(ctx, "h.test", errors.CodeStaleVersion, "lost race")
+			return errors.Wrap(ctx, "db.test", db.ErrStaleVersion, errors.WithCode(errors.CodeConflict))
 		}
 		return nil
 	}, db.WithBackoff(db.ConstBackoff{})))
@@ -422,7 +422,7 @@ func TestDoTx_DoesNotRetryTerminalError(t *testing.T) {
 	calls := 0
 	err := h.DoTx(ctx, func(ctx context.Context, _ db.Handle) error {
 		calls++
-		return errors.New(ctx, "h.test", errors.CodeNotFound, "gone")
+		return errors.New(ctx, "db.test", errors.CodeNotFound, "gone")
 	}, db.WithBackoff(db.ConstBackoff{}))
 	require.True(t, errors.IsNotFound(err))
 	require.Equal(t, 1, calls)
@@ -441,7 +441,7 @@ func TestDoTx_ExhaustsRetryLimit(t *testing.T) {
 
 	require.Equal(t, 3, calls, "one attempt plus two retries")
 	require.True(t, errors.IsUnavailable(err), "got %v", err)
-	require.True(t, errors.IsSerializationFailure(err), "the cause stays reachable")
+	require.ErrorIs(t, err, db.ErrSerializationFailure, "the cause stays reachable")
 }
 
 func TestDoTx_RetryLimitZero(t *testing.T) {
@@ -821,13 +821,13 @@ func TestDoTx_RollbackFailure_IsLogged(t *testing.T) {
 		if cerr := create(ctx, tx, u); cerr != nil {
 			return cerr
 		}
-		return errors.Wrap(ctx, "h.test", refused, errors.WithCode(errors.CodeInvalidArgument))
+		return errors.Wrap(ctx, "db.test", refused, errors.WithCode(errors.CodeInvalidArgument))
 	}, db.WithRetryLimit(0))
 	fail.Store(false)
 
 	require.ErrorIs(t, err, refused, "the caller still receives the handler's own error")
 	require.ErrorIs(t, err, errRollbackRefused, "and the rollback's own error")
-	require.True(t, errors.IsFailedRollback(err), "got %v", err)
+	require.ErrorIs(t, err, db.ErrRollbackFailed, "got %v", err)
 	require.True(t, errors.IsInvalidArgument(err), "the handler's code survives, got %v", err)
 
 	n := 0
@@ -881,12 +881,13 @@ func TestDoTx_RollbackFailure_StillRetriesRetryableCause(t *testing.T) {
 			calls++
 			return retryableErr()
 		}, db.WithRetryable(func(err error) bool {
-			return errors.IsConcurrencyConflict(err) && !errors.IsFailedRollback(err)
+			return errors.IsConflict(err) && !stderrors.Is(err, db.ErrRollbackFailed)
 		}), db.WithRetryLimit(5), db.WithBackoff(db.ConstBackoff{}))
 		fail.Store(false)
 
 		require.Equal(t, 1, calls)
-		require.True(t, errors.IsFailedRollback(err), "got %v", err)
+		require.ErrorIs(t, err, db.ErrRollbackFailed, "got %v", err)
+		require.True(t, errors.IsConflict(err), "a failed rollback carries the cause's code")
 		require.Zero(t, countUserRows(t, g))
 	})
 }
@@ -895,8 +896,9 @@ func TestDoTx_RollbackFailure_StillRetriesRetryableCause(t *testing.T) {
 // db.CheckRows
 // ---------------------------------------------------------------------------
 
-// A guarded update that matches no row is CodeStaleVersion; an unguarded one is
-// CodeNotFound; a matching one is nil. The two zero-row meanings never collapse.
+// A guarded update that matches no row is CodeConflict with ErrStaleVersion; an
+// unguarded one is CodeNotFound; a matching one is nil. The two zero-row
+// meanings never collapse.
 func TestCheckRows(t *testing.T) {
 	ctx := context.Background()
 	h, g := setupDB(t)
@@ -915,12 +917,13 @@ func TestCheckRows(t *testing.T) {
 	require.NoError(t, db.CheckRows(ctx, update("public_id = ? AND version = ?", u.PublicId, u.Version), true))
 
 	err := db.CheckRows(ctx, update("public_id = ? AND version = ?", u.PublicId, u.Version+10), true)
-	require.True(t, errors.IsStaleVersion(err), "got %v", err)
+	require.True(t, errors.IsConflict(err), "got %v", err)
+	require.ErrorIs(t, err, db.ErrStaleVersion)
 	require.False(t, errors.IsNotFound(err))
 
 	err = db.CheckRows(ctx, update("public_id = ?", "usr_missing"), false)
 	require.True(t, errors.IsNotFound(err), "got %v", err)
-	require.False(t, errors.IsStaleVersion(err))
+	require.NotErrorIs(t, err, db.ErrStaleVersion)
 }
 
 // db.CheckRows returns a statement error as is; Execute, which it is called

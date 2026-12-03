@@ -205,8 +205,9 @@ func WithBackoff(b Backoff) Option {
 // WithRetryable replaces the default retry classifier.
 //
 // The layer owns the retry loop; this option is how the caller owns the policy.
-// The default classifier retries CodeStaleVersion, CodeSerializationFailure and
-// CodeDeadlock.
+// The default classifier retries CodeConflict: a lost version race
+// ([ErrStaleVersion]), a serialization failure ([ErrSerializationFailure]) or a
+// deadlock ([ErrDeadlock]).
 func WithRetryable(fn RetryableFn) Option {
 	return func(o *options) { o.withRetryable = fn }
 }

@@ -54,7 +54,7 @@ linters:
           allow:
             - $gostd
             - google.golang.org/protobuf
-            - github.com/agile-crypto/citius-server/internal/errors
+            - github.com/agile-crypto/citius-core/errors
         # db/ is the dialect-free storage core: no database driver, so a binary
         # links a driver only by importing internal/db/postgres or
         # internal/db/sqlite (spec v3 §1).

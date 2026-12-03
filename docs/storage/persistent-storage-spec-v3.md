@@ -34,7 +34,7 @@ of `KeyRepository.AddVersion` (branch `benchmark/comparing-with-raw-gorm`) put t
 wrapper's cost at about 7 µs of CPU and one extra round trip per transaction. The
 cost was acceptable; the maintenance of a second CRUD API over GORM was not.
 
-**Import policy.** `internal/db` may import `internal/errors`, the stdlib and
+**Import policy.** `internal/db` may import `citius-core/errors`, the stdlib and
 `gorm.io/gorm`, and **no database driver**. Each dialect lives in its own package,
 which is the only place its driver is named:
 
@@ -284,16 +284,18 @@ for attempt := 0; ; attempt++ {
 }
 ```
 
-- The default classifier retries `ErrSerializationFailure`, `ErrDeadlock` and
-  `ErrStaleVersion`. A repository that detects a lost version race returns
-  `ErrStaleVersion` (§5.3), and the whole unit of work is re-run: re-read,
+- The default classifier retries `CodeConflict`: a lost version race
+  (`ErrStaleVersion`), a serialization failure (`ErrSerializationFailure`) or a
+  deadlock (`ErrDeadlock`). A repository that detects a lost version race returns
+  it through `CheckRows` (§5.3), and the whole unit of work is re-run: re-read,
   re-validate, re-write (Mode 1 §10.1).
-- Retry exhaustion is `ErrUnavailable` wrapping the last cause.
+- Retry exhaustion is `CodeUnavailable` wrapping the last cause.
 - `ctx` expiry ends the loop; cancellation is never swallowed.
 - `runInTx` issues `BEGIN`/`COMMIT`/`ROLLBACK` itself rather than through GORM's
   `Transaction`, which discards the result of `Rollback`. A rollback that fails is
-  logged and joined onto the returned error as `ErrFailedRollback`; the cause keeps
-  its own code, so retryability is the cause's.
+  logged and joined onto the returned error with the reason `ErrRollbackFailed`.
+  The result carries the cause's code, so retryability and the gRPC status are the
+  cause's (a deadlock whose rollback failed is still `CodeConflict`, `Aborted`).
 - A panic in `fn` rolls back before propagating.
 
 ### 4.2 Joining and savepoints
@@ -412,24 +414,35 @@ as a time is `CodeDataLoss`.
 ### 5.1 Error translation
 
 Every error leaving `Execute`, `DoTx`, `Ping` or the migration runner is an
-`*errors.Error` with a stable code, matchable with `errors.Is` and the `Is…`
-predicates. Callers never inspect driver strings. Translation is dialect-scoped:
-SQLSTATE is read only on PostgreSQL, SQLite result codes only on SQLite, so a
-PostgreSQL error can never be read as SQLite write contention.
+`*errors.Error` from **citius-core/errors**, carrying a backend-neutral code. Callers
+branch on the code with the core predicates (`errors.IsConflict`,
+`errors.IsNotFound`, …), and the gRPC status is derived from it. SQL-specific
+detail is a **reason**: a sentinel of `internal/db` (`reasons.go`) attached to the
+error and matched with `stderrors.Is`. citius-server defines no error code of its
+own. Callers never inspect driver strings.
+Translation is dialect-scoped: SQLSTATE is read only on PostgreSQL, SQLite result
+codes only on SQLite, so a PostgreSQL error can never be read as SQLite write
+contention.
 
-| Condition | Error | Retried by default |
-|---|---|:--:|
-| `gorm.ErrRecordNotFound` | `ErrRecordNotFound` | no |
-| 23505 / `gorm.ErrDuplicatedKey` | `ErrConflict` | no |
-| 23503 / `gorm.ErrForeignKeyViolated` | `ErrForeignKeyViolated` | no |
-| 23502, 23514, other GORM validation sentinels, SQLite `CONSTRAINT` | `ErrInvalidArgument` | no |
-| 40001 | `ErrSerializationFailure` | **yes** |
-| 40P01 | `ErrDeadlock` | **yes** |
-| SQLite `BUSY` / `LOCKED` | `ErrSerializationFailure` | **yes** |
-| 08xxx, 57P01–03, connection refused, closed pool, context cancelled or expired | `ErrUnavailable` | no |
-| 53xxx, 58xxx, XXxxx, SQLite `CORRUPT` / `NOTADB` / `IOERR` / `FULL` | `ErrDataLoss` | no |
-| already an `*errors.Error` | code preserved, `Op` extended | as its code |
-| anything else | `ErrInternal` | no |
+| Condition | Core code | Reason | Retried by default |
+|---|---|---|:--:|
+| `gorm.ErrRecordNotFound` | `CodeNotFound` | — | no |
+| 23505 / `gorm.ErrDuplicatedKey` | `CodeAlreadyExists` | — | no |
+| 23503 / `gorm.ErrForeignKeyViolated` | `CodeFailedPrecondition` | `ErrForeignKeyViolated` | no |
+| 23502, 23514, 25006, other GORM validation sentinels, SQLite `CONSTRAINT` / `READONLY` | `CodeInvalidArgument` | — | no |
+| 40001 | `CodeConflict` | `ErrSerializationFailure` | **yes** |
+| 40P01 | `CodeConflict` | `ErrDeadlock` | **yes** |
+| SQLite `BUSY` / `LOCKED` | `CodeConflict` | `ErrSerializationFailure` | **yes** |
+| guarded `CheckRows`, zero rows | `CodeConflict` | `ErrStaleVersion` | **yes** |
+| 08xxx, 57P01–03, connection refused, closed pool, context cancelled or expired | `CodeUnavailable` | — | no |
+| 53xxx, 58xxx, XXxxx, SQLite `CORRUPT` / `NOTADB` / `IOERR` / `FULL` | `CodeDataLoss` | — | no |
+| a ROLLBACK that itself failed | the cause's code | `ErrRollbackFailed` | as its cause |
+| already an `*errors.Error` | code preserved, `Op` extended | — | as its code |
+| anything else | `CodeInternal` | — | no |
+
+The driver's own error stays reachable (`stderrors.Is` / `stderrors.As`, e.g. a
+`*pgconn.PgError`), and the message reads `op: db: deadlock: <driver text>`.
+`ErrMultipleRecords` is reserved (`CodeInternal`); nothing produces it yet.
 
 `ErrStaleVersion` is never produced by translation: a lost compare-and-swap is a
 statement that affected zero rows, which only the repository can interpret.
@@ -437,7 +450,7 @@ statement that affected zero rows, which only the repository can interpret.
 **SQLite `BUSY` in production.** With `busy_timeout` and immediate transactions,
 `BUSY` means the writer lock was not obtained within the timeout. Retrying the unit
 of work with backoff is the right response, which is why it shares the retryable
-code with PostgreSQL's serialization failure.
+code and reason with PostgreSQL's serialization failure.
 
 Classification runs in three stages: GORM sentinels, then the handle's
 `Driver.ClassifyError`, then transport and context conditions. `CheckRows`
@@ -487,8 +500,9 @@ The layer provides one helper so that every repository draws the same line betwe
 "I lost a race" and "the row is gone", which v1 conflated:
 
 ```go
-// CheckRows maps a zero rows-affected result to ErrStaleVersion when guarded is
-// true, and to ErrRecordNotFound otherwise. It returns res.Error if set.
+// CheckRows maps a zero rows-affected result to CodeConflict with reason
+// ErrStaleVersion when guarded is true, and to CodeNotFound otherwise. It
+// returns res.Error untranslated if set (Execute translates it).
 func CheckRows(ctx context.Context, res *gorm.DB, guarded bool) error
 ```
 
@@ -567,6 +581,7 @@ Seeding of reference rows is an ordinary migration using
 | Read replicas: `WithReadReplicas`, `WithPrimary`, `WithLSNWait` | Mode 1 D9: read replicas are never used on the crypto path. Console reads may use one later, without routing inside the layer. |
 | `SwapSafeDB` | Not required by Mode 1. `WithConnMaxLifetime` covers credential rotation and failover. |
 | `Escape` | Superseded by `Execute`, which is now the normal path rather than a hatch. |
+| Storage-specific error codes (`CodeStaleVersion`, `CodeSerializationFailure`, `CodeDeadlock`, `CodeForeignKeyViolated`, `CodeMultipleRecords`, `CodeFailedRollback`) and the server's own `internal/errors` in the storage packages | citius-core/errors keeps only backend-neutral codes; SQL detail is a sentinel reason on a core-coded error (§5.1, docs/error-split-plan.md). A failed rollback now carries its cause's code (gRPC status of the cause, not `Internal`). |
 | `db.Open(ctx, dialect, dsn)`, and the two GORM drivers imported by the core | Every binary linked both drivers. Each dialect now has its own package and `Open` (§1), and the core takes a `Driver`. |
 | `PreMigrationHook`, `WithMigrationLock` as options | The migration runner owns its lock (§7). A pre-migration check is code in the migration itself. |
 | SQLite as a test-only dialect | SQLite is a production dialect (§2). |

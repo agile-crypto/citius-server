@@ -42,9 +42,7 @@ const (
 	CodeForeignKeyViolated   // 19 — foreign-key constraint violation
 	CodeSerializationFailure // 20 — transaction serialization failure (retryable)
 	CodeDeadlock             // 21 — deadlock detected (retryable)
-	_                        // 22 — retired (was CodeTicketNotFound, oplog removed in storage spec v3)
-	_                        // 23 — retired (was CodeTicketAlreadyRedeemed, oplog removed in storage spec v3)
-	CodeFailedRollback       // 24 — a transaction rollback itself failed
+	CodeFailedRollback       // 22 — a transaction rollback itself failed
 )
 
 // GRPCCode maps an core Code to the nearest gRPC status code.

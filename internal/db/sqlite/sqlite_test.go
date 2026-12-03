@@ -12,40 +12,48 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-server/internal/db"
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 func TestClassifyError_ResultCodes(t *testing.T) {
 	tests := []struct {
-		name string
-		code sqlite3.ErrNo
-		want errors.Code
+		name   string
+		code   sqlite3.ErrNo
+		want   errors.Code
+		reason error
 	}{
-		{"BUSY", sqlite3.ErrBusy, errors.CodeSerializationFailure},
-		{"LOCKED", sqlite3.ErrLocked, errors.CodeSerializationFailure},
-		{"CORRUPT", sqlite3.ErrCorrupt, errors.CodeDataLoss},
-		{"NOTADB", sqlite3.ErrNotADB, errors.CodeDataLoss},
-		{"IOERR", sqlite3.ErrIoErr, errors.CodeDataLoss},
-		{"FULL", sqlite3.ErrFull, errors.CodeDataLoss},
-		{"READONLY", sqlite3.ErrReadonly, errors.CodeInvalidArgument},
-		{"CONSTRAINT", sqlite3.ErrConstraint, errors.CodeInvalidArgument},
-		{"MISUSE", sqlite3.ErrMisuse, errors.CodeUnknown},
+		{"BUSY", sqlite3.ErrBusy, errors.CodeConflict, db.ErrSerializationFailure},
+		{"LOCKED", sqlite3.ErrLocked, errors.CodeConflict, db.ErrSerializationFailure},
+		{"CORRUPT", sqlite3.ErrCorrupt, errors.CodeDataLoss, nil},
+		{"NOTADB", sqlite3.ErrNotADB, errors.CodeDataLoss, nil},
+		{"IOERR", sqlite3.ErrIoErr, errors.CodeDataLoss, nil},
+		{"FULL", sqlite3.ErrFull, errors.CodeDataLoss, nil},
+		{"READONLY", sqlite3.ErrReadonly, errors.CodeInvalidArgument, nil},
+		{"CONSTRAINT", sqlite3.ErrConstraint, errors.CodeInvalidArgument, nil},
 	}
 	d := NewDriver(nil)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, d.ClassifyError(sqlite3.Error{Code: tc.code}))
+			class, ok := d.ClassifyError(sqlite3.Error{Code: tc.code})
+			require.True(t, ok)
+			require.Equal(t, tc.want, class.Code)
+			require.Equal(t, tc.reason, class.Reason)
 		})
 	}
+
+	_, ok := d.ClassifyError(sqlite3.Error{Code: sqlite3.ErrMisuse})
+	require.False(t, ok, "MISUSE is not in the vocabulary")
 }
 
 // Only SQLite errors are read: a PostgreSQL serialization failure is not
 // mistaken for anything here, and the message alone does not classify.
 func TestClassifyError_OnlyReadsResultCodes(t *testing.T) {
 	d := NewDriver(nil)
-	require.Equal(t, errors.CodeUnknown, d.ClassifyError(&pgconn.PgError{Code: "40001"}))
-	require.Equal(t, errors.CodeUnknown, d.ClassifyError(stderrors.New("database is locked")))
+	_, ok := d.ClassifyError(&pgconn.PgError{Code: "40001"})
+	require.False(t, ok)
+	_, ok = d.ClassifyError(stderrors.New("database is locked"))
+	require.False(t, ok)
 }
 
 // A real BUSY reaches the classifier as a sqlite3.Error with its code intact.
@@ -78,11 +86,16 @@ func TestClassifyError_RealBusy(t *testing.T) {
 	var sqliteErr sqlite3.Error
 	require.True(t, stderrors.As(busy, &sqliteErr), "the driver's own error type must reach the layer, got %T", busy)
 	require.Equal(t, sqlite3.ErrBusy, sqliteErr.Code)
-	require.Equal(t, errors.CodeSerializationFailure, NewDriver(nil).ClassifyError(busy))
+	class, ok := NewDriver(nil).ClassifyError(busy)
+	require.True(t, ok)
+	require.Equal(t, errors.CodeConflict, class.Code)
 
-	// And through the layer: Execute translates it to a retryable code.
+	// And through the layer: Execute translates it to a retryable conflict, with
+	// the reason and the driver's own error both reachable.
 	err = other.Execute(ctx, func(g *gorm.DB) error { return g.Exec("INSERT INTO t VALUES ('c')").Error })
-	require.True(t, errors.IsSerializationFailure(err), "got %v", err)
+	require.True(t, errors.IsConflict(err), "got %v", err)
+	require.ErrorIs(t, err, db.ErrSerializationFailure)
+	require.True(t, stderrors.As(err, &sqliteErr), "the driver error stays reachable")
 }
 
 func TestDriver_TxOptions(t *testing.T) {

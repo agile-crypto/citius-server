@@ -5,8 +5,8 @@ import (
 
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 
+	"github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-server/internal/db"
-	"github.com/agile-crypto/citius-server/internal/errors"
 	"github.com/agile-crypto/citius-server/internal/key"
 )
 
@@ -46,6 +46,13 @@ func (r *KeyRepository) GetKeyByName(ctx context.Context, _ string) (*key.Key, e
 // ListKeys implements key.ReadOnlyRepository.
 func (r *KeyRepository) ListKeys(ctx context.Context) ([]*key.Key, error) {
 	return nil, notImplemented(ctx, "sqlstore.(KeyRepository).ListKeys")
+}
+
+// ListKeysWithPrefix returns all stored keys under prefix. It is part of
+// citius-core's key.ReadOnlyRepository, which this type implements once the SQL
+// adapter moves onto citius-core's key package.
+func (r *KeyRepository) ListKeysWithPrefix(ctx context.Context, _ string) ([]*key.Key, error) {
+	return nil, notImplemented(ctx, "sqlstore.(KeyRepository).ListKeysWithPrefix")
 }
 
 // GetVersion implements key.ReadOnlyRepository.

@@ -5,8 +5,6 @@ import (
 	"database/sql"
 
 	"gorm.io/gorm"
-
-	"github.com/agile-crypto/citius-server/internal/errors"
 )
 
 // Dialect names the database dialect a [DB] runs on. It is what
@@ -54,11 +52,13 @@ type Driver interface {
 	// Dialector is the GORM dialector to open.
 	Dialector() gorm.Dialector
 
-	// ClassifyError maps a driver error to a code from the dialect's own
-	// vocabulary (SQLSTATE, result codes), or returns errors.CodeUnknown when the
-	// error is not one of the dialect's. GORM sentinels, context and transport
-	// errors are classified by this package before and after it.
-	ClassifyError(err error) errors.Code
+	// ClassifyError maps a driver error from the dialect's own vocabulary
+	// (SQLSTATE, result codes) to a [Class]: a core code, and a storage reason
+	// for the conditions that have one. It returns false when the error is not
+	// one of the dialect's, so the next classification stage runs. GORM
+	// sentinels, context and transport errors are classified by this package
+	// before and after it.
+	ClassifyError(err error) (Class, bool)
 
 	// CheckTxOptions refuses options the dialect cannot honour, before any
 	// transaction is opened, with CodeNotImplemented.
