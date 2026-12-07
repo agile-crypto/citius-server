@@ -46,6 +46,7 @@ help: ## Show this help (list all available targets)
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "BIN_DIR"  "build output directory" "$(BIN_DIR)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "CONTAINER_ENGINE" "container CLI for docker-build" "$(CONTAINER_ENGINE)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_PREFIX" "OpenSSL 3.5+ install used for cgo" "$(OPENSSL_PREFIX)"
+	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_LIBDIR" "OpenSSL library directory" "$(OPENSSL_LIBDIR)"
 	@printf "  \033[33m%-14s\033[0m %s (e.g. PKG=internal/core)\n" "PKG" "package for test-pkg"
 	@printf "\n\033[1mExamples:\033[0m\n"
 	@printf "  make run ADDR=:9000\n"
@@ -73,9 +74,20 @@ MODULE := github.com/agile-crypto/citius-server
 # recipe below is built and linked against OPENSSL_PREFIX instead; override
 # it for a different install location, e.g. `make test OPENSSL_PREFIX=/usr`.
 # ---------------------------------------------------------------------------
+#
+# The library directory depends on the OS: OpenSSL's Configure installs into
+# lib/ on macOS (Homebrew included) and into lib64/ on 64-bit Linux, which is
+# also what CI builds (--libdir=lib64). Override OPENSSL_LIBDIR for an install
+# that differs, e.g. `make test OPENSSL_LIBDIR=/usr/lib/x86_64-linux-gnu`.
+# ---------------------------------------------------------------------------
 OPENSSL_PREFIX ?= /opt/openssl3.5.2
-export PKG_CONFIG_PATH := $(OPENSSL_PREFIX)/lib64/pkgconfig:$(PKG_CONFIG_PATH)
-export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_PREFIX)/lib64 $(CGO_LDFLAGS)
+ifeq ($(shell uname -s),Darwin)
+OPENSSL_LIBDIR ?= $(OPENSSL_PREFIX)/lib
+else
+OPENSSL_LIBDIR ?= $(OPENSSL_PREFIX)/lib64
+endif
+export PKG_CONFIG_PATH := $(OPENSSL_LIBDIR)/pkgconfig:$(PKG_CONFIG_PATH)
+export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_LIBDIR) $(CGO_LDFLAGS)
 
 # ---------------------------------------------------------------------------
 # CI gate — MUST pass before merge
