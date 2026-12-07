@@ -31,6 +31,19 @@ linters:
         # docs/design-2026/MODULE_TOPOLOGY_EXECUTION_PLAN.md). Linting it is
         # that repo's own responsibility; keeping these rules here would just
         # be dead configuration matching zero files.
+        # ── PostgreSQL stays in its dialect package ───────────────
+        # internal/db/postgres is the only package that links pgx: the rest of
+        # the server reaches the database through citius-core/sqlstore.
+        postgres-only-in-dialect:
+          list-mode: lax
+          files:
+            - '$all'
+            - '!**/internal/db/postgres/*.go'
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: pgx belongs in internal/db/postgres
+            - pkg: gorm.io/driver/postgres
+              desc: the PostgreSQL GORM driver belongs in internal/db/postgres
         # ── Test-dependency fence ─────────────────────────────────
         no-test-deps-in-prod:
           list-mode: lax

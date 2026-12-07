@@ -23,7 +23,7 @@
 #   zitadel-up-server — boot Zitadel with the containerized Citius server
 #   hooks       — install .githooks/ as the local git hooks directory (run once per clone)
 
-.PHONY: help build docker-build test test-race test-vault test-cover smoke vet lint lint-go lint-proto
+.PHONY: help build docker-build test test-race test-vault test-postgres test-cover smoke vet lint lint-go lint-proto
 .PHONY: fmt proto generate clean ci test-pkg run run-dev run-dev-tls hooks _hooks-check
 .PHONY: zitadel-up zitadel-up-server zitadel-up-dev zitadel-down zitadel-reset zitadel-reset-dev zitadel-nuke zitadel-env zitadel-login zitadel-login-all zitadel-smoke test-integration-auth-e2e test-integration-auth-human-e2e test-integration-auth-e2e-macos-podman
 .PHONY: proto-update-api
@@ -152,6 +152,9 @@ test-race: ## Run all unit tests with the race detector
 test-vault: ## Run the Vault-plugin tests (vault_plugin build tag) in vault-storage
 	# vault-storage/app and vault-storage/integration only build with the tag.
 	go test -tags vault_plugin ./vault-storage/... -race -count=1
+
+test-postgres: ## Run the [PG] tests of internal/db/postgres (needs internal/db/postgres/postgres.sh running)
+	POSTGRES=1 go test ./internal/db/postgres/... -race -count=1
 
 test-cover: ## Run tests and generate HTML coverage report
 	go test ./internal/... ./vault-storage/... -coverprofile=coverage.out -count=1

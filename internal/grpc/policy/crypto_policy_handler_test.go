@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	storepb "github.com/agile-crypto/citius-core/store"
+	storepb "github.com/agile-crypto/citius-core/store/v1"
+	"github.com/agile-crypto/citius-core/timestamp/v1"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	messagespb "github.com/agile-crypto/citius-api-go/gen/go/messages"
 	typespb "github.com/agile-crypto/citius-api-go/gen/go/types"
@@ -192,8 +192,8 @@ func TestCryptoPolicyHandler_CreateCryptoPolicy_EmptyName_ReturnsInvalidArgument
 
 func TestCryptoPolicyHandler_ReadCryptoPolicy_Success(t *testing.T) {
 	ctx := context.Background()
-	created := timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
-	updated := timestamppb.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
+	created := timestamp.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	updated := timestamp.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
 	pm := &mockPolicyManager{
 		getFn: func(_ context.Context, name string) (*policy.Policy, error) {
 			return policy.New(&storepb.StoredPolicy{
@@ -221,7 +221,7 @@ func TestCryptoPolicyHandler_ReadCryptoPolicy_Success(t *testing.T) {
 	if resp.GetFormat() != "json" || resp.GetVersion() != 3 {
 		t.Errorf("format/version = %q/%d, want json/3", resp.GetFormat(), resp.GetVersion())
 	}
-	if !proto.Equal(resp.GetCreatedAt(), created) || !proto.Equal(resp.GetUpdatedAt(), updated) {
+	if !proto.Equal(resp.GetCreatedAt(), created.GetTimestamp()) || !proto.Equal(resp.GetUpdatedAt(), updated.GetTimestamp()) {
 		t.Errorf("times = %v/%v, want %v/%v", resp.GetCreatedAt(), resp.GetUpdatedAt(), created, updated)
 	}
 }
