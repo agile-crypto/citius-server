@@ -7,12 +7,26 @@
 # cryptographic provider, which requires OpenSSL >= 3.2 (for the threads API in
 # <openssl/thread.h>). Debian trixie ships OpenSSL 3.5, so both the build and
 # runtime images are trixie-based with cgo enabled.
+#
+# The build stage links the binary against whatever libssl-dev apt resolves
+# at build time; the runtime stage separately installs libssl3. Because
+# trixie's apt repo is a moving target, an unpinned `apt-get install` in each
+# stage can resolve to different point releases depending on exactly when
+# each RUN layer last executed (e.g. one layer cache-hits from an older
+# build while the other is invalidated and fetches a newer package index) --
+# producing a binary linked against a newer libcrypto than the runtime image
+# ships, which fails at startup with "libcrypto mismatch" instead of at
+# build time. Pinning both stages to the same OpenSSL package version closes
+# that gap: either they match, or `apt-get install` fails the build loudly.
+ARG OPENSSL_PKG_VERSION=3.5.10-1~deb13u1
 
 FROM golang:1.26-trixie AS build
+ARG OPENSSL_PKG_VERSION
 WORKDIR /src
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev pkg-config \
+ && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config \
+      libssl-dev=${OPENSSL_PKG_VERSION} \
  && rm -rf /var/lib/apt/lists/*
 
 # Copy the workspace manifests first for layer caching.
@@ -26,12 +40,17 @@ COPY . .
 RUN CGO_ENABLED=1 go build -trimpath -o /out/caas-server ./internal/cmd/server/main
 
 FROM debian:trixie-slim
+ARG OPENSSL_PKG_VERSION
 WORKDIR /app
 # openssl-provider-fips is the upstream FIPS provider (fips.so) built by
 # Debian; openssl is the CLI fips_setup.sh needs for `openssl fipsinstall`
-# and its self-check.
+# and its self-check. All three are pinned to the same OpenSSL package
+# version as the build stage's libssl-dev (see ARG above).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libssl3 openssl openssl-provider-fips ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates \
+      libssl3=${OPENSSL_PKG_VERSION} \
+      openssl=${OPENSSL_PKG_VERSION} \
+      openssl-provider-fips=${OPENSSL_PKG_VERSION} \
  && rm -rf /var/lib/apt/lists/*
 
 # Both OpenSSL instances are on by default: "openssl" (the default provider)
