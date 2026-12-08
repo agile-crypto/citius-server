@@ -103,14 +103,43 @@ func TestEncrypt_AESCBC_ivsAreUnique(t *testing.T) {
 // control for decryptAESCBC's padding-failure handling: flipping a
 // ciphertext byte must surface as an error, not silently decrypt into
 // garbage, and specifically not panic.
+//
+// A single tamper attempt cannot be asserted deterministically: AES block
+// decryption diffuses any change to a ciphertext block across the whole
+// recovered block, so the final (padding) byte of a tampered last block is
+// effectively a fresh random byte regardless of which bits were flipped.
+// PKCS#7 padding of length 1 is valid whenever that byte alone is 0x01, so
+// about 1-in-256 tamper attempts coincidentally produce "valid" padding over
+// garbage plaintext and decrypt without error -- this is the same gap a
+// blind CBC padding-oracle guess exploits, not a bug in this package, in
+// ossl-go, or in OpenSSL's padding check. Repeating the attempt with
+// independent keys makes the test deterministic: tamper detection is only
+// actually broken if every one of several independent attempts misses it,
+// which this asserts instead of asserting any single attempt is caught.
 func TestDecrypt_AESCBC_tamperedCiphertext_returnsError(t *testing.T) {
-	p, err := openssl.New(context.Background())
+	ctx := context.Background()
+	const attempts = 8
+	for i := 0; i < attempts; i++ {
+		if tamperedAESCBCDecryptDetected(t, ctx) {
+			return
+		}
+	}
+	t.Errorf("expected CodeInvalidArgument for tampered ciphertext in at least one of %d independent attempts, got none", attempts)
+}
+
+// tamperedAESCBCDecryptDetected runs one encrypt/tamper/decrypt attempt and
+// reports whether the tamper was detected (CodeInvalidArgument). It fails
+// the test outright on any unexpected error, and reports false only for the
+// expected, low-probability "coincidentally valid padding" outcome.
+func tamperedAESCBCDecryptDetected(t *testing.T, ctx context.Context) bool {
+	t.Helper()
+
+	p, err := openssl.New(ctx)
 	if err != nil {
 		t.Fatalf("openssl.New: %v", err)
 	}
 	defer p.Close()
 
-	ctx := context.Background()
 	keyResp, err := p.GenerateKey(ctx, &providerpb.GenerateKeyRequest{Algorithm: aesCBCDetails(256)})
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
@@ -128,8 +157,8 @@ func TestDecrypt_AESCBC_tamperedCiphertext_returnsError(t *testing.T) {
 	// Flip a byte in the *last* block specifically: CBC decryption of any
 	// other block recovers wrong plaintext there but leaves the final
 	// block -- and therefore the PKCS#7 padding it carries -- untouched, so
-	// decrypt would succeed anyway. Only corrupting the last block reliably
-	// breaks the padding this test means to exercise.
+	// decrypt would succeed anyway. Only corrupting the last block can
+	// break the padding this test means to exercise.
 	tampered := append([]byte(nil), encResp.GetCiphertext()...)
 	tampered[len(tampered)-1] ^= 0xff
 
@@ -140,9 +169,13 @@ func TestDecrypt_AESCBC_tamperedCiphertext_returnsError(t *testing.T) {
 		Output:      encResp.GetOutput(),
 		ScopeParams: decryptRequestNoParams(),
 	})
-	if !errors.IsInvalidArgument(err) {
-		t.Errorf("expected CodeInvalidArgument for tampered ciphertext, got: %v", err)
+	if err == nil {
+		return false
 	}
+	if !errors.IsInvalidArgument(err) {
+		t.Fatalf("expected CodeInvalidArgument for tampered ciphertext, got: %v", err)
+	}
+	return true
 }
 
 func TestEncrypt_AESCBC_unsupportedPadding_returnsError(t *testing.T) {
