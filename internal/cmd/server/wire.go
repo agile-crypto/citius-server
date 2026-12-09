@@ -12,19 +12,17 @@ import (
 	"log"
 
 	engerr "github.com/agile-crypto/citius-core/errors"
-	corepolicy "github.com/agile-crypto/citius-core/policy"
+	"github.com/agile-crypto/citius-core/key"
+	"github.com/agile-crypto/citius-core/policy"
 	"github.com/agile-crypto/citius-core/provider"
-	"github.com/agile-crypto/citius-core/service"
-	coretemplate "github.com/agile-crypto/citius-core/template"
+	cryptosvc "github.com/agile-crypto/citius-core/service/crypto"
+	keysvc "github.com/agile-crypto/citius-core/service/key"
+	"github.com/agile-crypto/citius-core/storage"
+	"github.com/agile-crypto/citius-core/template"
 	"github.com/agile-crypto/citius-server/internal/app"
 	"github.com/agile-crypto/citius-server/internal/grpc/authz"
 	"github.com/agile-crypto/citius-server/internal/provider/openssl"
 	"github.com/agile-crypto/citius-server/internal/provider/software"
-	"github.com/agile-crypto/citius-server/internal/storage"
-	"github.com/agile-crypto/vault-storage/key"
-	"github.com/agile-crypto/vault-storage/policy"
-	"github.com/agile-crypto/vault-storage/template"
-	"github.com/hashicorp/vault/sdk/logical"
 )
 
 // Config carries the small number of knobs for NewServer.
@@ -44,7 +42,7 @@ type Config struct {
 }
 
 // WireFactorySet assembles the dependency graph for the deployment of the gRPC server over an in-memory
-// [logical.Storage]. This method wires the per-request factory functions used the per-request
+// [storage.Storage]. This method wires the per-request factory functions used the per-request
 // to build orchestrators, registries, and policy engine.
 //
 // It mirrors today's deployment exactly:
@@ -69,7 +67,7 @@ type Config struct {
 // a real option once an embedding application wants persistence.
 func WireFactorySet(ctx context.Context, cfg Config) (FactorySet, error) {
 	const op engerr.Op = "server.WireFactorySet"
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 	return wireFactoriesWithStorage(ctx, cfg, store, op)
 }
 
@@ -78,7 +76,7 @@ func wireFactoriesWithStorage(ctx context.Context, cfg Config, store storage.Sto
 	if err != nil {
 		return FactorySet{}, engerr.Wrap(ctx, op, err)
 	}
-	templatesFn := func(context.Context) (coretemplate.Registry, error) {
+	templatesFn := func(context.Context) (template.Registry, error) {
 		return templateReg, nil
 	}
 
@@ -90,13 +88,13 @@ func wireFactoriesWithStorage(ctx context.Context, cfg Config, store storage.Sto
 		return providerReg, nil
 	}
 
-	keysFn := func(context.Context) (service.KeyOrchestrator, error) {
+	keysFn := func(context.Context) (keysvc.Orchestrator, error) {
 		return buildVaultKeyOrchestrator(ctx, store, templateReg, providerReg)
 	}
-	cryptoFn := func(context.Context) (service.CryptoOrchestrator, error) {
+	cryptoFn := func(context.Context) (cryptosvc.Orchestrator, error) {
 		return buildVaultCryptoOrchestrator(ctx, store, templateReg, providerReg)
 	}
-	policyFn := func(context.Context) (corepolicy.Engine, error) {
+	policyFn := func(context.Context) (policy.Engine, error) {
 		return buildVaultPolicyEngine(ctx, store)
 	}
 
@@ -141,20 +139,20 @@ func AllServices() Services {
 // Shared bootstrap helpers (used by both WireFactorySet and NewTestableServer)
 // ============================================================================
 
-// buildTemplateRegistry creates a VaultRegistry and optionally loads the
+// buildTemplateRegistry creates a StorageRegistry and optionally loads the
 // standard algorithm catalog from disk.
 func buildTemplateRegistry(
 	ctx context.Context,
 	bootstrapStorage storage.Storage,
 	catalogPath string,
-) (coretemplate.Registry, error) {
+) (template.Registry, error) {
 	const op engerr.Op = "server.buildTemplateRegistry"
-	reg, err := template.NewVaultRegistry(ctx, bootstrapStorage)
+	reg, err := template.NewStorageRegistry(ctx, bootstrapStorage)
 	if err != nil {
 		return nil, engerr.Wrap(ctx, op, err)
 	}
 	if catalogPath != "" {
-		if err := coretemplate.LoadStandardCatalog(ctx, catalogPath, reg); err != nil {
+		if err := template.LoadStandardCatalog(ctx, catalogPath, reg); err != nil {
 			return nil, engerr.Wrap(ctx, op, err)
 		}
 	}
@@ -167,7 +165,7 @@ func buildTemplateRegistry(
 // template registry.
 func buildProviderRegistry(
 	ctx context.Context,
-	templateReg coretemplate.Registry,
+	templateReg template.Registry,
 	fipsConfigPath string,
 ) (provider.Registry, error) {
 	const op engerr.Op = "server.buildProviderRegistry"
@@ -227,50 +225,50 @@ func registerFIPSProvider(ctx context.Context, providerReg provider.Registry, fi
 
 func buildVaultKeyOrchestrator(
 	ctx context.Context, s storage.Storage,
-	templateReg coretemplate.Registry, providerReg provider.Registry,
-) (service.KeyOrchestrator, error) {
-	repo, err := key.NewVaultRepository(ctx, s)
+	templateReg template.Registry, providerReg provider.Registry,
+) (keysvc.Orchestrator, error) {
+	repo, err := key.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	pol, err := corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	pol, err := policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 	if err != nil {
 		return nil, err
 	}
-	return service.NewKeyOrchestrator(repo, templateReg, providerReg, pol)
+	return keysvc.NewOrchestrator(repo, templateReg, providerReg, pol)
 }
 
 func buildVaultCryptoOrchestrator(
 	ctx context.Context, s storage.Storage,
-	templateReg coretemplate.Registry, providerReg provider.Registry,
-) (service.CryptoOrchestrator, error) {
-	repo, err := key.NewVaultRepository(ctx, s)
+	templateReg template.Registry, providerReg provider.Registry,
+) (cryptosvc.Orchestrator, error) {
+	repo, err := key.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	pol, err := corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	pol, err := policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 	if err != nil {
 		return nil, err
 	}
-	return service.NewCryptoOrchestrator(repo, pol, providerReg, templateReg)
+	return cryptosvc.NewOrchestrator(repo, pol, providerReg, templateReg)
 }
 
 func buildVaultPolicyEngine(
 	ctx context.Context, s storage.Storage,
-) (corepolicy.Engine, error) {
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+) (policy.Engine, error) {
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	return corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	return policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 }
 
 // noopInstanceManager satisfies provider.InstanceManager.

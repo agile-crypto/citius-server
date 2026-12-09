@@ -1,12 +1,10 @@
-//go:build vault_plugin
-
-package integration_test
+package integration
 
 import (
 	"context"
 	"testing"
 
-	"github.com/hashicorp/vault/sdk/logical"
+	"github.com/agile-crypto/citius-core/storage"
 	"google.golang.org/protobuf/proto"
 
 	messages "github.com/agile-crypto/citius-api-go/gen/go/messages"
@@ -16,8 +14,8 @@ import (
 )
 
 // cipherE2ETemplates lists every cipher template this test exercises through
-// the full orchestration stack (vault.Service -> RequestScope ->
-// CryptoOrchestrator -> KeyOrchestrator -> ProviderRegistry ->
+// the full orchestration stack (requestWiring -> RequestScope ->
+// cryptosvc.Orchestrator -> keysvc.Orchestrator -> ProviderRegistry ->
 // software.Provider), paired with the scope its catalog entry declares and
 // whether that scope requires AeadParams (GCM, ChaCha20-Poly1305/XChaCha20)
 // or NoParams (CBC, CTR) — see validateEncryptionScopeParams.
@@ -47,7 +45,7 @@ var cipherE2ETemplates = []struct {
 // TestE2E_AllSignatureTemplates_CreateKey_Sign_Verify (the gRPC Handler
 // implements Sign/Verify but not Encrypt/Decrypt at all — both currently
 // fall through to UnimplementedCryptoServiceServer — so this test stops one
-// layer short of gRPC, at the same CryptoOrchestrator layer
+// layer short of gRPC, at the same cryptosvc.Orchestrator layer
 // TestIntegration_Software_ECDSA_RoundTrip already exercises).
 //
 // It also proves metadata replay: EncryptResult.Output (the
@@ -72,7 +70,7 @@ func assertCreateKeyEncryptDecryptRoundTrip(t *testing.T, templateID string, sco
 	t.Helper()
 	svc := wireWithSoftwareProvider(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
