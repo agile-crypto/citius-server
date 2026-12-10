@@ -1,0 +1,62 @@
+{
+  "managed_by": "factory console",
+  "project": "citius-agent-project",
+  "skills": {
+    "add-algorithm": {
+      "sha": "2d50ccb",
+      "source": "in-house",
+      "hash": "3c678a1dba24"
+    },
+    "agilecrypto-contracts": {
+      "sha": "60aa503",
+      "source": "in-house",
+      "hash": "95d677310d8d"
+    },
+    "citius-boundary-pattern": {
+      "sha": "7df13bd",
+      "source": "in-house",
+      "hash": "2156ae1dfaf3"
+    },
+    "citius-core-domain-model": {
+      "sha": "2d50ccb",
+      "source": "in-house",
+      "hash": "cd621a674e1b"
+    },
+    "citius-flow-authoring": {
+      "sha": "4992037",
+      "source": "in-house",
+      "hash": "389c4415f0b3"
+    },
+    "citius-go-conventions": {
+      "sha": "7df13bd",
+      "source": "in-house",
+      "hash": "4672222b0b7b"
+    },
+    "citius-proto-sync": {
+      "sha": "60aa503",
+      "source": "in-house",
+      "hash": "32c530a8b6d9"
+    },
+    "citius-server-conventions": {
+      "sha": "7df13bd",
+      "source": "in-house",
+      "hash": "9e8377b69a5e"
+    },
+    "code-graph": {
+      "sha": "",
+      "source": "in-house",
+      "hash": "2abfb6eff053"
+    },
+    "factory-knowledge": {
+      "sha": "",
+      "source": "in-house",
+      "hash": "a215eef2e8eb"
+    },
+    "intent-api-design": {
+      "sha": "60aa503",
+      "source": "in-house",
+      "hash": "d4b805015168"
+    }
+  },
+  "agents_md": "2ad8a7ff1d7b"
+}
