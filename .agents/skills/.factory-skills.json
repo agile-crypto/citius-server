@@ -3,44 +3,44 @@
   "project": "citius-agent-project",
   "skills": {
     "add-algorithm": {
-      "sha": "2d50ccb",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "3c678a1dba24"
+      "hash": "cc608bc3f78f"
     },
     "agilecrypto-contracts": {
-      "sha": "60aa503",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "95d677310d8d"
+      "hash": "0d5d2ce77700"
     },
     "citius-boundary-pattern": {
-      "sha": "7df13bd",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "2156ae1dfaf3"
+      "hash": "cf5ebc1f1648"
     },
     "citius-core-domain-model": {
-      "sha": "2d50ccb",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "cd621a674e1b"
+      "hash": "5520f40f0089"
     },
     "citius-flow-authoring": {
-      "sha": "4992037",
+      "sha": "3449a0d",
       "source": "in-house",
-      "hash": "389c4415f0b3"
+      "hash": "1fc10e054b7e"
     },
     "citius-go-conventions": {
-      "sha": "7df13bd",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "4672222b0b7b"
+      "hash": "6ab8b63d3060"
     },
     "citius-proto-sync": {
-      "sha": "60aa503",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "32c530a8b6d9"
+      "hash": "884f771d37de"
     },
     "citius-server-conventions": {
-      "sha": "7df13bd",
+      "sha": "99a6034",
       "source": "in-house",
-      "hash": "9e8377b69a5e"
+      "hash": "0670cd749a13"
     },
     "code-graph": {
       "sha": "",
@@ -50,13 +50,13 @@
     "factory-knowledge": {
       "sha": "",
       "source": "in-house",
-      "hash": "a215eef2e8eb"
+      "hash": "ae949441756c"
     },
     "intent-api-design": {
-      "sha": "60aa503",
+      "sha": "main@2026-12-10",
       "source": "in-house",
-      "hash": "d4b805015168"
+      "hash": "0e45eb7cbf6a"
     }
   },
-  "agents_md": "2ad8a7ff1d7b"
+  "agents_md": "150d6f48f813"
 }

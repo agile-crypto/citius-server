@@ -4,52 +4,43 @@
 
 | Surface | Authoritative source | Server's current consumption |
 |---|---|---|
-| Northbound crypto API | `api/proto` | `citius-api-go v0.3.0`; do not generate a second API Go identity in server. |
-| Southbound provider messages/services | `citius-server/proto/server/provider` | `citius-provider-go v0.1.0`; local generation feeds its publishing workflow. |
-| Domain/ports and persistence records | `citius-core`, including `proto/store` → `store` | Published core `v0.4.2`, not automatically the sibling checkout. |
-| Vault persistence adapter | Co-located `vault-storage` module | Root `replace` points to `./vault-storage`; it also pins API `v0.3.0` and core `v0.4.2`. |
-| Native crypto bridge | `ossl-go` | Published `v0.1.0`; concrete OpenSSL provider owns its context. |
+| Northbound crypto API | `api/proto` | `citius-api-go` at the `go.mod` version; do not generate a second API Go identity in server. |
+| Southbound provider messages/services | `citius-server/proto/server/provider` | `citius-provider-go` at the `go.mod` version; local generation feeds its publishing workflow. |
+| Domain/ports and persistence records | `citius-core`, including `proto/store` → `store` | Published core at the `go.mod` version, not automatically core `main` or a sibling checkout. |
+| Vault persistence adapter | Co-located `vault-storage` module | Root `replace` points to `./vault-storage`; it pins its own API and core versions in its `go.mod`. |
+| Native crypto bridge | `ossl-go` | Published module at the `go.mod` version; concrete OpenSSL provider owns its context. |
 
-Evidence: `citius-server/go.mod:8`, `citius-server/go.mod:9`,
-`citius-server/go.mod:10`, `citius-server/go.mod:11`,
-`citius-server/go.mod:116`, `citius-server/vault-storage/go.mod:6`,
-`citius-server/vault-storage/go.mod:7`,
-`api/proto/services/key_management_service.proto:7`,
-`citius-server/proto/server/provider/key_management.proto:4`,
-`citius-core/proto/store/key.proto:4`.
+Evidence: `citius-server/go.mod`; `citius-server/vault-storage/go.mod`;
+`api/proto/services/key_management_service.proto`,
+`citius-server/proto/server/provider/key_management.proto`,
+`citius-core/proto/store/key.proto`.
 
-The current API source reserves removed `provider_configuration` and
-`extractable` fields, and adds `KeyExportability` to metadata/state. The pinned
-Go bindings still expose provider configuration and `Extractable bool`.
-Handlers reject the old unsupported configuration input; they have not adopted
-the new exportability model just because the sibling source changed.
-Evidence: `api/proto/messages/key_management.proto:100`,
-`api/proto/messages/key_management.proto:168`,
-`api/proto/messages/key_management.proto:194`,
-`api/proto/messages/key_management.proto:790`,
-`api/proto/messages/key_management.proto:799`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:117`.
-The actual module-cache bindings and pinned core were inspected to confirm
-this distinction; current sibling key/provenance sources are newer.
+The API source on main still carries `provider_configuration` on create/import
+requests and the `extractable` bool on `KeyMetadata` and `KeyState`; the pinned
+bindings expose the same fields. Handlers reject provider configuration
+because nothing consumes it. A future exportability model must land in `api`,
+the bindings and core together before handlers use it.
+Evidence: `api/proto/messages/key_management.proto` (`CreateKeyRequest`, `KeyMetadata`, `KeyState`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`rejectUnconsumedCreateFields`).
 
 `citius-server/proto/api` is a stale import-resolution copy, not API authority.
 For example, current source has `UpdateKeyState`; the local service copy lacks
 it. `proto/server/store` is also a stale duplicate: production adapters import
 core store records. Do not update those duplicates as a substitute for a
 coordinated API/core change.
-Evidence: `api/proto/services/key_management_service.proto:85`,
-`citius-server/proto/api/services/key_management_service.proto:31`,
-`citius-server/proto/server/store/key.proto:4`,
-`citius-server/vault-storage/key/vault_repository.go:203`.
+Evidence: `api/proto/services/key_management_service.proto` (`UpdateKeyState`),
+`citius-server/proto/api/services/key_management_service.proto` (`KeyManagementService`),
+`citius-server/proto/server/store/key.proto`,
+`citius-server/vault-storage/key/vault_repository.go` (`VaultRepository.getKey`).
 
 ## Northbound gRPC surface
 
 The proto package is `caas.crypto.v1`; Go messages/types/services are separate
 generated packages from `citius-api-go`. Five services are registered by the
-normal binary. The following **23 methods** have current handler implementations;
+normal binary. The methods below have handler implementations;
 generated interface completeness is not implementation completeness.
-Evidence: `api/proto/services/key_management_service.proto:5`,
-`citius-server/internal/cmd/server/deployment.go:107`.
+Evidence: `api/proto/services/key_management_service.proto`,
+`citius-server/internal/cmd/server/deployment.go` (`ServedServices`).
 
 | Service | Implemented methods | Important limits |
 |---|---|---|
@@ -59,23 +50,23 @@ Evidence: `api/proto/services/key_management_service.proto:5`,
 | AlgorithmDiscovery | `ListTemplates`, `GetTemplate`, `ListScopes` | Reads the configured catalogue; returned template messages are cloned. |
 | Provider | `ListProviders`, `GetProvider`, `ListProviderInstances`, `GetProviderInstance`, `MatchProviders` | Compiled registry only; register/update/delete instance RPCs unimplemented. |
 
-Evidence: `citius-server/README.md:23`, `citius-server/README.md:24`,
-`citius-server/README.md:25`, `citius-server/README.md:26`,
-`citius-server/README.md:27`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:156`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:267`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:308`,
-`citius-server/internal/grpc/provider/provider_handler.go:31`.
+Evidence: `citius-server/README.md` (§ What works today),
+`citius-server/README.md` (§ What works today),
+`citius-server/README.md` (§ What works today),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.DeleteKey`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.ValidateKeyOperation`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.ExportKey`),
+`citius-server/internal/grpc/provider/provider_handler.go` (`ProviderHandler.RegisterProviderInstance`).
 
 `KeyEstablishmentService` and `StreamingCryptoService` have constructors and
 interfaces but remain stub handlers and are excluded from `ServedServices`.
 Handlers embed `Unimplemented*Server`; callers receive standard Unimplemented
 errors for inherited or explicit stubs. Do not replace these with panic stubs
 or silently successful no-ops.
-Evidence: `citius-server/internal/cmd/server/deployment.go:107`,
-`citius-server/internal/grpc/keyestablishment/key_establishment_handler.go:31`,
-`citius-server/internal/grpc/streaming/streaming_crypto_handler.go:38`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:28`.
+Evidence: `citius-server/internal/cmd/server/deployment.go` (`ServedServices`),
+`citius-server/internal/grpc/keyestablishment/key_establishment_handler.go` (`KeyEstablishmentHandler.WrapKey`),
+`citius-server/internal/grpc/streaming/streaming_crypto_handler.go` (`StreamingCryptoHandler.EncryptInit`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler`).
 
 ### Request semantics
 
@@ -89,14 +80,14 @@ Evidence: `citius-server/internal/cmd/server/deployment.go:107`,
 | Policy format | Empty means JSON; `json` accepted; other formats rejected. Update replaces the document wholesale. |
 | MatchProviders | Uses core rank/requirements, best eligible instance first. It does not incorporate a crypto policy's extra requirements. All served instances are enabled. |
 
-Evidence: `citius-server/internal/grpc/keymanagement/key_management_handler.go:49`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:117`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:166`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:229`,
-`citius-server/internal/grpc/keymanagement/key_management_handler.go:267`,
-`citius-server/internal/grpc/policy/crypto_policy_handler.go:109`,
-`citius-server/internal/grpc/policy/crypto_policy_handler.go:152`,
-`citius-server/internal/grpc/provider/match.go:34`.
+Evidence: `citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.CreateKey`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`rejectUnconsumedCreateFields`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.TransformKey`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.MigrateKey`),
+`citius-server/internal/grpc/keymanagement/key_management_handler.go` (`KeyManagementHandler.ValidateKeyOperation`),
+`citius-server/internal/grpc/policy/crypto_policy_handler.go`,
+`citius-server/internal/grpc/policy/crypto_policy_handler.go` (`checkFormat`),
+`citius-server/internal/grpc/provider/match.go` (`ProviderHandler.MatchProviders`).
 
 ### Listing semantics
 
@@ -109,12 +100,12 @@ It is not a durable cursor/snapshot and does not bound underlying storage work.
 rejected. Resource PermissionDenied filters out that item, other auth failures
 fail the call. Templates and providers have their own filters; provider
 requirements are matched in core rather than reimplemented in the handler.
-Evidence: `citius-server/internal/grpc/paging/paging.go:21`,
-`citius-server/internal/grpc/keymanagement/list_keys.go:28`,
-`citius-server/internal/grpc/keymanagement/list_keys.go:71`,
-`citius-server/internal/grpc/discovery/list_templates.go:27`,
-`citius-server/internal/grpc/provider/providers.go:31`,
-`citius-server/internal/grpc/provider/instances.go:22`.
+Evidence: `citius-server/internal/grpc/paging/paging.go` (`Window`),
+`citius-server/internal/grpc/keymanagement/list_keys.go` (`KeyManagementHandler.ListKeys`),
+`citius-server/internal/grpc/keymanagement/list_keys.go` (`KeyManagementHandler.visibleKeys`),
+`citius-server/internal/grpc/discovery/list_templates.go` (`AlgorithmDiscoveryHandler.ListTemplates`),
+`citius-server/internal/grpc/provider/providers.go` (`ProviderHandler.ListProviders`),
+`citius-server/internal/grpc/provider/instances.go` (`ProviderHandler.ListProviderInstances`).
 
 ## Error contract
 
@@ -138,8 +129,8 @@ values. The inspected workspace error files match the pinned module.
 | Unknown/non-domain | Internal |
 | nil | nil / OK |
 
-Evidence: `citius-core/errors/codes.go:10`, `citius-core/errors/codes.go:28`,
-`citius-server/internal/grpc/status/status.go:41`.
+Evidence: `citius-core/errors/codes.go` (`CodeInternal`, `GRPCCode`),
+`citius-server/internal/grpc/status/status.go` (`ToStatusError`).
 There are no implemented stale-version/serialization/Aborted domain codes
 just because older database plans mention them.
 
@@ -147,10 +138,10 @@ Only the outermost domain `Message` reaches the client, including an
 intentionally empty message; Op and inner details do not. Unexpected non-domain
 errors are logged and sent as `Internal: internal error`. This lossy mapping
 cannot reconstruct internal domain distinctions for a future remote port.
-Evidence: `citius-server/internal/grpc/status/status.go:41`,
-`citius-server/internal/grpc/status/status.go:49`,
-`citius-server/internal/grpc/status/status_test.go:106`,
-`citius-server/docs/design-2026/RETAIN_FOLLOWUPS_PLAN.md:16`.
+Evidence: `citius-server/internal/grpc/status/status.go` (`ToStatusError`),
+`citius-server/internal/grpc/status/status.go` (`ToStatusError`),
+`citius-server/internal/grpc/status/status_test.go` (`TestToStatusError_WrappedDomainError_ExposesOnlyOuterMessage`),
+`citius-plans/GOLDEN_RULES.md` (§ 2. Errors).
 
 ## Crypto metadata and output ownership
 
@@ -165,24 +156,24 @@ Evidence: `citius-server/internal/grpc/status/status.go:41`,
 | Verification mismatch | `Valid=false` and nil error for an invalid signature; malformed inputs/unsupported algorithms may still return errors. |
 | Shared messages | Clone catalogue messages and user-context maps before returning mutable in-process responses. |
 
-Evidence: `api/proto/messages/metadata.proto:276`,
-`api/proto/messages/metadata.proto:289`, `api/proto/messages/metadata.proto:315`,
-`api/proto/messages/metadata.proto:337`, `api/proto/messages/metadata.proto:345`,
-`api/proto/messages/metadata.proto:354`, `citius-core/service/provider_output.go:19`,
-`citius-server/internal/grpc/crypto/crypto_handler.go:72`,
-`citius-server/internal/grpc/crypto/crypto_handler.go:148`,
-`citius-server/internal/grpc/crypto/crypto_handler.go:160`,
-`citius-server/internal/grpc/crypto/crypto_handler.go:225`,
-`citius-server/internal/grpc/discovery/list_templates.go:94`.
+Evidence: `api/proto/messages/metadata.proto` (`ProviderOutput`),
+`api/proto/messages/metadata.proto` (`ProviderOutput`, `OperationMetadata.key_version`),
+`api/proto/messages/metadata.proto` (`OperationMetadata.api_version`, `OperationMetadata`),
+`api/proto/messages/metadata.proto` (`OperationMetadata.digest_hash`); `citius-core/service/key/provider_output.go` (`requireProviderOutput`),
+`citius-server/internal/grpc/crypto/crypto_handler.go` (`CryptoHandler.Decrypt`),
+`citius-server/internal/grpc/crypto/crypto_handler.go` (`CryptoHandler.Verify`),
+`citius-server/internal/grpc/crypto/crypto_handler.go` (`CryptoHandler.Verify`),
+`citius-server/internal/grpc/crypto/crypto_handler.go` (`CryptoHandler.DigestVerify`),
+`citius-server/internal/grpc/discovery/list_templates.go` (`templateInfo`).
 
-Seven provider output arms are exercised by reflection/wire tests: no-output,
+Every provider output arm is exercised by reflection/wire tests: no-output,
 AEAD, block cipher, counter mode, stream cipher, KDF and vendor output. These
 tests detect an added arm without matching cases; they do not prove algorithm
 correctness or cover every real backend. Current AES-CTR providers use the
 block-cipher output helper, despite the source describing a counter-mode arm;
 preserve compatibility until a coordinated migration is specified.
-Evidence: `citius-server/test/smoke/provider/smoke_test.go:205`,
-`citius-server/internal/provider/openssl/provider.go:429`.
+Evidence: `citius-server/test/smoke/provider/smoke_test.go` (`TestProviderOutput_algorithmOutputArms`),
+`citius-server/internal/provider/openssl/provider.go` (`Provider.Encrypt`).
 
 ## Southbound provider and persistence contract
 
@@ -198,12 +189,12 @@ opaque payload, not only its key_material bytes. Its field numbers are
 storage-load-bearing. Do not renumber/reuse them or assume a new encoding can
 be guessed for old stored keys. Generation uses explicit no-output without an
 artifact encoding; separate typed fields declare private/public key formats.
-Evidence: `citius-server/proto/server/provider/key_management.proto:19`,
-`citius-server/proto/server/provider/key_management.proto:35`,
-`citius-server/proto/server/provider/key_management.proto:39`,
-`citius-server/proto/server/provider/key_management.proto:56`,
-`citius-server/proto/server/provider/key_management.proto:60`,
-`citius-server/internal/provider/software/encoding.go:56`.
+Evidence: `citius-server/proto/server/provider/key_management.proto` (`GenerateKeyRequest`),
+`citius-server/proto/server/provider/key_management.proto` (`GenerateKeyRequest`),
+`citius-server/proto/server/provider/key_management.proto` (`GenerateKeyResponse`),
+`citius-server/proto/server/provider/key_management.proto` (`GenerateKeyResponse.key_material_encoding`),
+`citius-server/proto/server/provider/key_management.proto` (`GenerateKeyResponse.public_key_encoding`),
+`citius-server/internal/provider/software/encoding.go` (`generatedKey`).
 
 | Material | Current software/OpenSSL representation |
 |---|---|
@@ -215,51 +206,51 @@ Evidence: `citius-server/proto/server/provider/key_management.proto:19`,
 | Verify/digest verify input | Public encoding, not the private format enum |
 | Transfer advertisement | Compatible stored-payload channels only; this is not an implemented export/import/wrap operation |
 
-Evidence: `citius-server/internal/provider/software/encoding.go:18`,
-`citius-server/internal/provider/software/encoding.go:38`,
-`citius-server/internal/provider/openssl/encoding.go:18`,
-`citius-server/proto/server/provider/crypto.proto:61`,
-`citius-server/proto/server/provider/crypto.proto:97`.
+Evidence: `citius-server/internal/provider/software/encoding.go` (`privateKeyEncoding`),
+`citius-server/internal/provider/software/encoding.go` (`Provider.TransferCapabilities`),
+`citius-server/internal/provider/openssl/encoding.go` (`privateKeyEncoding`),
+`citius-server/proto/server/provider/crypto.proto` (`SignRequest.key_material_encoding`),
+`citius-server/proto/server/provider/crypto.proto` (`VerifyRequest.key_material_encoding`).
 
 Core key/version and policy wrappers deserialize core store protos; the
 template adapter persists API `TemplateInfo` directly. Plaintext/ciphertext
 fields are schema capacity, not implemented encryption. Store round-trip
 tests with fake ciphertext are serialization tests only.
-Evidence: `citius-server/vault-storage/key/vault_repository.go:203`,
-`citius-server/vault-storage/policy/vault_repository.go:44`,
-`citius-server/vault-storage/template/vault_registry.go:54`,
-`citius-server/test/smoke/store/smoke_test.go:101`.
+Evidence: `citius-server/vault-storage/key/vault_repository.go` (`VaultRepository.getKey`),
+`citius-server/vault-storage/policy/vault_repository.go` (`VaultRepository.PutPolicy`),
+`citius-server/vault-storage/template/vault_registry.go` (`VaultRegistry.Register`),
+`citius-server/test/smoke/store/smoke_test.go` (`TestKeyVersion_fourFields_ciphertext`).
 
 ## Exported Go and configuration surfaces
 
 `embed.Config`, `embed.Services`, `embed.Core`, `embed.New(ctx, cfg)` and its
-seven handler accessors are the public in-process boundary. Accessors return
+its handler accessors are the public in-process boundary. Accessors return
 generated service interfaces or nil for unselected services. No Channel,
 ClientConn or automatic network-auth chain is exposed. Default storage is
 ephemeral; there is no public store injection or provider-close lifecycle.
-Evidence: `citius-server/embed/embed.go:25`, `citius-server/embed/embed.go:41`,
-`citius-server/embed/embed.go:53`, `citius-server/embed/embed.go:60`,
-`citius-server/embed/embed.go:85`, `citius-server/internal/cmd/server/wire.go:72`.
+Evidence: `citius-server/embed/embed.go` (`Config`, `Services`),
+`citius-server/embed/embed.go` (`Core`, `New`),
+`citius-server/embed/embed.go` (`Core.KeyManagementHandler`); `citius-server/internal/cmd/server/wire.go` (`WireFactorySet`).
 
 Internal composition exports are usable inside this Go module, not a public
 API external consumers should name: `Config`, `FactorySet`, `Services`,
 `WireFactorySet`, `BuildHandlers`, `RegisterAll` and `NewTestableServer`.
 Adapter constructors expose current local functional options; new remote
 ports should not transmit them.
-Evidence: `citius-server/internal/cmd/server/deployment.go:60`,
-`citius-server/internal/cmd/server/deployment.go:229`,
-`citius-server/internal/cmd/server/testable.go:45`,
-`citius-server/vault-storage/key/vault_repository.go:58`.
+Evidence: `citius-server/internal/cmd/server/deployment.go` (`FactorySet`),
+`citius-server/internal/cmd/server/deployment.go` (`BuildHandlers`),
+`citius-server/internal/cmd/server/testable.go` (`NewTestableServer`),
+`citius-server/vault-storage/key/vault_repository.go` (`NewVaultRepository`).
 
 The auth environment is a runtime contract: `AUTH_ENABLED`, `ZITADEL_ISSUER`,
 `INTROSPECT_ID`, `INTROSPECT_SECRET`, `ZITADEL_INSECURE`, `CACHE_TTL_SECONDS`,
 `CACHE_MAX_ENTRIES`, `EXPECTED_AUDIENCE`. Main also accepts TLS/catalog/FIPS,
 reflection and health flags. Auth is enabled only by literal `true`; enabled
 auth requires TLS. See `security.md` for defaults and caveats.
-Evidence: `citius-server/internal/auth/config.go:16`,
-`citius-server/internal/auth/config.go:93`,
-`citius-server/internal/cmd/server/main/main.go:35`,
-`citius-server/internal/cmd/server/main/main.go:79`.
+Evidence: `citius-server/internal/auth/config.go`,
+`citius-server/internal/auth/config.go` (`LoadFromEnv`),
+`citius-server/internal/cmd/server/main/main.go` (`main`),
+`citius-server/internal/cmd/server/main/main.go` (`main`).
 
 ## Generation and release discipline
 
@@ -276,10 +267,10 @@ Evidence: `citius-server/internal/auth/config.go:16`,
 - Semver/pins document dependency selection, not a promise of stable production
   persistence; the README explicitly warns that interfaces/wire formats evolve.
 
-Evidence: `citius-server/Makefile:201`, `citius-server/.gitignore:31`,
-`citius-server/.github/workflows/publish-citius-provider-go.yml:17`,
-`citius-server/.github/workflows/publish-citius-provider-go.yml:43`,
-`citius-server/.github/workflows/publish-citius-provider-go.yml:47`,
-`citius-server/.github/workflows/publish-citius-provider-go.yml:119`,
-`api/proto/messages/key_management.proto:168`, `citius-server/Makefile:181`,
-`citius-server/README.md:11`.
+Evidence: `citius-server/Makefile` (target `proto`); `citius-server/.gitignore`,
+`citius-server/.github/workflows/publish-citius-provider-go.yml` (`on.push.tags`),
+`citius-server/.github/workflows/publish-citius-provider-go.yml` (`publish.steps["buf lint"].run`),
+`citius-server/.github/workflows/publish-citius-provider-go.yml` (`publish.steps["buf generate"].run`),
+`citius-server/.github/workflows/publish-citius-provider-go.yml` (`publish.steps["Open PR against citius-provider-go"].run`),
+`api/proto/messages/key_management.proto` (`KeyMetadata`); `citius-server/Makefile` (target `lint-proto`),
+`citius-server/README.md` (§ Citius Server).

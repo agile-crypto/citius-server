@@ -14,9 +14,10 @@ Paths are relative to the folder that holds citius-plans and its sibling code ch
 Source files are archify explainers; rendered files are adjacent `.html`.
 Checksums are `.sha`, computed from the source Markdown; a failed render leaves `.receipt.json`.
 All three are gitignored in `citius-plans/flows/` and are not committed.
+Under `changes/<id>/flows/` only `.receipt.json` is ignored: do not stage rendered `.html`/`.sha` there.
 The Builder agent draws and refreshes pages from read-only checkouts and opens docs-only pull requests;
-the nightly `cartographer-nightly` job asks it to redraw what `stale.py` reports stale.
-The former engineering-practice atlas (index, domain pages, call graph, refresh) is deleted.
+the nightly refresh asks it to redraw what `stale.py` reports stale.
+There is no generated RPC index, domain page or call-graph refresh.
 Do not generate a sequence from a static graph: it lacks ordering and fanout resolution.
 
 ## Source resolution and disclosure
@@ -28,8 +29,8 @@ Read factories/function fields manually in handler constructors and wiring.
 Read every actual function at the cited commit, including early exits and error mapping.
 Stop at storage adapters or provider interfaces; do not expand OpenSSL internals into participants.
 Current server path citations pin HEAD; dependency URLs pin the versions used by server go.mod.
-The guide's table lists core v0.4.2, provider Go v0.1.0 and ossl-go v0.1.0 with full SHAs.
-Re-resolve those tags for every new page; the table is a snapshot, not permanent authority.
+The guide's table lists the dependency versions and full SHAs the server used when it was written.
+Re-resolve them from server go.mod for every new page; the table is a snapshot, not permanent authority.
 Current pages use the public `https://github.com/agile-crypto/citius-server.git` repo_url.
 The pages themselves live in a private repo: public copies still need a disclosure review.
 Do not replace a private host with a guessed public URL that does not contain the commit.
@@ -61,31 +62,30 @@ This mode returns JSON and exits zero regardless of freshness; inspect status an
 The report (no args, or `--change <id>`) exits 1 when a page is stale or a reached RPC has no page;
 it reports intentional historical/planned staleness as base/planned.
 Arrow diff: `python3 citius-plans/tools/flows/stale.py --diff <base> <head>`.
-Plan checks (`engineering-practice/plan/plancheck.py`, which imports this stale.py) compare
+The plan checker (not versioned in any repo; it imports this stale.py) compares
 after/before deltas with Flow changes rows and tasks.
 Staleness only checks cited ranges, not unseen additions outside those ranges.
-The model page parsed fresh with 20 messages and 20 steps at its new path.
-That is a freshness result, not an independent correctness or rendering proof.
+A fresh result is not an independent correctness or rendering proof.
 
 ## Full rule catalogue
 
-| ID | Rule | Evidence (path:line) | Enforced |
+| ID | Rule | Evidence | Enforced |
 |---|---|---|---|
-| FLOW-1 | Correct current/after/before source paths and page roles. | `citius-plans/README.md:34`; `citius-plans/flows/README.md:13`; `citius-plans/PLAN_FORMAT.md:69` | review |
-| FLOW-2 | Read-only code/git state; authorized page artifacts only. | `citius-plans/flows/README.md:26`; `citius-plans/flows/README.md:121` | review |
-| FLOW-3 | Read calls/branches and resolve factory wiring; never infer sequence from a graph. | `citius-plans/flows/README.md:5`; `citius-plans/flows/README.md:50`; `citius-plans/flows/README.md:58`; `citius-plans/flows/README.md:62` | review |
-| FLOW-4 | Correct commit-pinned citations; no generated-code/cache behavior citations. | `citius-plans/flows/README.md:31`; `citius-plans/flows/README.md:32`; `citius-plans/flows/README.md:46` | lint (partial) / review |
-| FLOW-5 | Archify explainer syntax, not Mermaid. | `citius-plans/flows/README.md:72`; `citius-plans/flows/CryptoPolicyService.UpdateCryptoPolicy.archify.md:10` | lint (archify) |
-| FLOW-6 | Participant count, labels and actor IDs obey compact limits. | `citius-plans/flows/README.md:104` | lint (archify) |
-| FLOW-7 | No self-messages; only default/return variants. | `citius-plans/flows/README.md:106`; `citius-plans/flows/README.md:107` | lint (partial) / review |
-| FLOW-8 | Whole-function actor sources and call-site/return step sources. | `citius-plans/flows/README.md:111`; `citius-plans/flows/README.md:115` | lint (partial) / review |
-| FLOW-9 | One ordered step row per arrow and per-pair edge IDs. | `citius-plans/flows/README.md:112` | lint (archify) / review |
-| FLOW-10 | Stable IDs; contract-stub after pages and historical before pages. | `citius-plans/PLAN_FORMAT.md:18`; `citius-plans/PLAN_FORMAT.md:73`; `citius-plans/tools/flows/stale.py:26` | review; plancheck |
-| FLOW-11 | Unique scratch render, pass, matching HTML/checksum, not committed. | `citius-plans/flows/README.md:121`; `citius-plans/flows/README.md:137`; `citius-plans/tools/flows/render.sh:4`; `citius-plans/tools/flows/render.sh:48`; `citius-plans/.gitignore:3` | lint (archify) / review; gitignore |
-| FLOW-12 | Read freshness JSON and arrow diff; no exit-only acceptance. | `citius-plans/tools/flows/stale.py:12`; `citius-plans/tools/flows/stale.py:334`; `engineering-practice/plan/plancheck.py:151` | lint (partial) / review |
-| R5.5 | Never publish key/credential material. | `citius-plans/GOLDEN_RULES.md:70` | review |
-| PUB-1 | Public copies need public-safe verified provenance and no internal hosts/paths. | `citius-plans/README.md:11`; `citius-plans/roadmap/GITHUB_ROADMAP_HANDOFF.md:14`; `citius-plans/flows/README.md:32` | review |
-| PUB-2 | Unreleased security details stay private. | `agile-crypto.github.io/tools/build_pages.py:493` | review |
+| FLOW-1 | Correct current/after/before source paths and page roles. | `citius-plans/README.md`; `citius-plans/flows/README.md`; `citius-plans/PLAN_FORMAT.md` | review |
+| FLOW-2 | Read-only code/git state; authorized page artifacts only. | `citius-plans/flows/README.md` | review |
+| FLOW-3 | Read calls/branches and resolve factory wiring; never infer sequence from a graph. | `citius-plans/flows/README.md` | review |
+| FLOW-4 | Correct commit-pinned citations; no generated-code/cache behavior citations. | `citius-plans/flows/README.md` (§ Rules) | render.sh (archify, partial) / review |
+| FLOW-5 | Archify explainer syntax, not Mermaid. | `citius-plans/flows/README.md` (§ Page format (archify explainer, compact syntax)); `citius-plans/flows/CryptoPolicyService.UpdateCryptoPolicy.archify.md` | render.sh (archify) |
+| FLOW-6 | Participant count, labels and actor IDs obey compact limits. | `citius-plans/flows/README.md` (§ Page format (archify explainer, compact syntax)) | render.sh (archify) |
+| FLOW-7 | No self-messages; only default/return variants. | `citius-plans/flows/README.md` | render.sh (archify, partial) / review |
+| FLOW-8 | Whole-function actor sources and call-site/return step sources. | `citius-plans/flows/README.md` | render.sh (archify, partial) / review |
+| FLOW-9 | One ordered step row per arrow and per-pair edge IDs. | `citius-plans/flows/README.md` | render.sh (archify) / review |
+| FLOW-10 | Stable IDs; contract-stub after pages and historical before pages. | `citius-plans/PLAN_FORMAT.md` (§ Flow changes); `citius-plans/tools/flows/stale.py` (`diff`) | review |
+| FLOW-11 | Unique scratch render, pass, matching HTML/checksum, not committed. | `citius-plans/flows/README.md` (§ Check); `citius-plans/tools/flows/render.sh`; `citius-plans/.gitignore` | render.sh (archify) / review; gitignore |
+| FLOW-12 | Read freshness JSON and arrow diff; no exit-only acceptance. | `citius-plans/tools/flows/stale.py` (`main`, `check`, `diff`) | stale.py (partial) / review |
+| R5.5 | Never publish key/credential material. | `citius-plans/GOLDEN_RULES.md` | review |
+| PUB-1 | Public copies need public-safe verified provenance and no internal hosts/paths. | `citius-plans/README.md`; `citius-plans/flows/README.md` | review |
+| PUB-2 | Unreleased security details stay private. | `agile-crypto.github.io/tools/build_pages.py` | review |
 
 The authoring limits come from the current guide. Only its documented renderer/checker
 enforcement is labelled lint; source-order and security claims still require review.

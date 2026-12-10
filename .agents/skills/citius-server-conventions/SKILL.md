@@ -1,6 +1,6 @@
 ---
 name: citius-server-conventions
-description: "Citius's Go gRPC server, provider adapters, wiring and Vault-storage module. Use before changing, reviewing or planning citius-server: layering, Boundary patterns, API contracts, checks, authorization and key custody."
+description: "Use before changing, reviewing or planning citius-server, the Go gRPC server with its provider adapters, wiring and Vault-storage module. It covers layering, API contracts, checks, authorization and key custody."
 ---
 
 # Citius server conventions
@@ -13,12 +13,13 @@ OpenSSL provider adapters. Use-case orchestration is in the separate
 
 This is an early reference implementation, not a production-ready key service.
 The default binary and `embed.Core` use ephemeral `logical.InmemStorage`.
-Evidence: `citius-server/README.md:11`, `citius-server/internal/cmd/server/wire.go:72`.
+Evidence: `citius-server/README.md` (§ Citius Server); `citius-server/internal/cmd/server/wire.go` (`WireFactorySet`).
 
-Reviewed snapshot: `HEAD 7df13bd` plus existing local changes. The handler-thin
-fence, status/panic checks and diff gate are in the working tree; parts are
-uncommitted. Do not describe them as verified remote CI enforcement.
-See [checks](./references/checks.md) for the exact scope and observed results.
+This skill is checked against the default branch. Its gate is `make ci` (lint,
+race tests, smoke), which CI and the tracked pre-push hook run. Main has no
+pre-commit hook, diff-check script or handler-import depguard rule; describe
+those as proposed, not enforced.
+See [checks](./references/checks.md) for the exact scope and its limits.
 
 ## Layout map
 
@@ -51,8 +52,10 @@ Full evidence and the Boundary comparison are in [architecture](./references/arc
    unrelated work; never assume sibling checkouts are the versions being built.
 3. Query the repository graph first, then verify the pointed-to source. Protos
    need direct inspection because graphify does not index them.
-4. Read `go.mod` and `go.work`: the server pins API Go `v0.3.0`, core `v0.4.2`,
-   provider Go `v0.1.0` and ossl-go `v0.1.0`; only `vault-storage` is replaced locally.
+4. Read `go.mod` and `go.work` for the pinned API Go, core, provider Go and
+   ossl-go versions; only `vault-storage` is replaced locally. The pinned core
+   release can predate core `main` (which moved use cases into `service/key/`
+   and `service/crypto/`); read the version actually built.
 5. For northbound contracts inspect `api/proto`, then compare the pinned generated
    bindings. Never design against the stale `citius-server/proto/api` copy.
 6. Identify the factory, core port, adapter and authorization checks affected.
@@ -64,25 +67,24 @@ Full evidence and the Boundary comparison are in [architecture](./references/arc
 
 ## Before you commit
 
-Run from the repository root with Go 1.26, golangci-lint 2.14.0, Buf, Python 3
-and a working cgo/OpenSSL 3.5+ toolchain. Keep the checked-in `go.work` active for
-Make's cross-module test patterns. Override `OPENSSL_PREFIX` for another install.
+Run from the repository root with the Go version from `go.mod`, the golangci-lint
+version pinned in `.github/workflows/ci.yml`, Buf, and a working cgo/OpenSSL 3.5+
+toolchain. Keep the checked-in `go.work` active for Make's cross-module test
+patterns. Override `OPENSSL_PREFIX` for another install. `make help` lists targets.
 
 | Command | Purpose |
 |---|---|
-| `make hooks` | Once per clone: install `.githooks`; changes local git config |
+| `make hooks` | Once per clone: point `core.hooksPath` at `.githooks` (pre-push runs `make ci`); changes local git config |
 | `make proto` | Mirror CI generation; writes ignored `gen/`, not the public API bindings |
-| `make ci BASE=origin/main` | Lint both modules, Buf lint, diff gate, race tests and smoke; use the actual PR base when different |
-| `python3 scripts/golden_rules_diff.py --staged` | Inspect the proposed commit, not only the committed base-to-HEAD diff |
-| `golangci-lint run --build-tags vault_plugin ./internal/app/vault/...` | Required additional check before shipping that tag; currently fails |
+| `make ci` | Lint both modules, Buf lint, race tests and smoke |
+| `golangci-lint run --build-tags vault_plugin ./internal/app/vault/...` | Required additional check before shipping that tag; default CI never builds it |
 
-Commands and exclusions: `citius-server/Makefile:83`, `citius-server/Makefile:147`,
-`citius-server/Makefile:171`, `citius-server/.github/workflows/ci.yml:60`,
-`citius-server/.githooks/pre-commit:12`.
+Commands and exclusions: `citius-server/Makefile` (targets `ci`, `test-race`, `lint-go`, `hooks`);
+`citius-server/.github/workflows/ci.yml`; `citius-server/.githooks/pre-push`.
 Do not bypass hooks. Stage explicit paths, never `gen/` or `graphify-out/`.
 Generation, hook installation and git state changes are not read-only checks.
 
-## Fifteen priority rules
+## Priority rules
 
 | ID | Rule |
 |---|---|

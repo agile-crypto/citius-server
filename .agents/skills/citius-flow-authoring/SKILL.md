@@ -13,7 +13,7 @@ Current pages live in the private plans repo: `citius-plans/flows/<Service>.<Rpc
 Planned and retrospective pages live in `citius-plans/changes/<id>/flows/`.
 `citius-plans/flows/README.md` is the authoring guide; where this summary and it differ, it wins.
 The factory Builder agent draws and refreshes pages and opens docs-only pull requests on citius-plans;
-the nightly `cartographer-nightly` job asks it to redraw the pages `stale.py` reports.
+the nightly refresh asks it to redraw the pages `stale.py` reports (`citius-plans/flows/README.md`).
 The tools read sibling checkouts: the folder holding citius-plans also holds citius-server, citius-core, ...
 (`CITIUS_ROOT` overrides it; a worktree under `.worktrees/` resolves to its main checkout).
 
@@ -24,7 +24,7 @@ Paths are relative to the folder that holds citius-plans and its sibling code ch
 | Path | Owns | May depend on |
 |---|---|---|
 | `citius-plans/flows/README.md` | Rules, page format, archify limits and checks | archify explainer syntax |
-| `citius-plans/flows/<Service>.<Rpc>.archify.md` | Current request sequence (23 pages) | citius-server HEAD and the dependency commits its go.mod uses |
+| `citius-plans/flows/<Service>.<Rpc>.archify.md` | Current request sequence, one page per RPC | citius-server HEAD and the dependency commits its go.mod uses |
 | `citius-plans/flows/<Service>.<Rpc>.html`, `.sha`, `.receipt.json` | Render, source checksum, failed-render receipt (gitignored) | A checked archify source |
 | `citius-plans/changes/<id>/flows/<Service>.<Rpc>.after.archify.md` | Planned sequence | Contract commit and real stub citations |
 | `citius-plans/changes/<id>/flows/<Service>.<Rpc>.before.archify.md` | Historical base sequence | Base commits, stable IDs |
@@ -100,15 +100,15 @@ Compare the HTML's `data-edge-id` values with the step rows.
 Run `python3 citius-plans/tools/flows/stale.py --page <page>` and inspect status/reasons;
 this mode exits 0 even when the page is stale. Current pages must be fresh.
 For a change, `stale.py --change <id>` reports before pages as `base` and after pages as `planned`;
-then run `stale.py --diff <base> <head>` and plancheck against the Flow changes rows.
-Never commit `.html`, `.sha` or `.receipt.json`. Pages reach citius-plans only by a docs-only
+then run `stale.py --diff <base> <head>` and compare the delta with the Flow changes rows
+(the plan checker does this where it is available).
+Never commit `.html`, `.sha` or `.receipt.json`; `.gitignore` covers `.html`/`.sha` only under `flows/`,
+so check `git status` for change-local renders. Pages reach citius-plans only by a docs-only
 pull request; never push from a read-only task.
 
 ## Evidence and current limitations
 
-The model page parses fresh with twenty arrows and twenty step rows at its new location.
-All 23 current pages pin the public citius-server URL; five change-local pages still pin an internal host.
+Current pages pin the public citius-server URL; some change-local pages still pin an internal host.
 Staleness only checks cited ranges; a new call outside them can be missed.
-No archify render was run for this revision of the skill.
 See [RULES.md](./RULES.md), [repository.md](./references/repository.md)
 and [findings.md](./references/findings.md) for verified sources and enforcement limits.

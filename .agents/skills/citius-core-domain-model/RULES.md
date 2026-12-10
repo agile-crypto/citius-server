@@ -16,11 +16,11 @@ Use these terms and invariants in feature plans. Evidence and current gaps are i
 | CORE-5 | Prehashed versions record ordered accepted hashes; digest operations check selected version's hash and catalog operation, not the current key's unrelated version. | test |
 | CORE-6 | Preserve nil versus stated false algorithm properties and clone shared catalog/implementation response snapshots. | test/review |
 | R5.1 | Provider-owned bytes stay opaque; metadata/public-key access is not material-export authority or evidence of encrypted storage. | review |
-| R5.2 | UNSPECIFIED grants no permission; plaintext transfer requires PLAINTEXT; kept material never regains plaintext permission or approved lineage. | test |
+| R5.2 | Stored-payload and plaintext transfer require an extractable version (`KeyVersion.extractable`); kept material never regains extractability or approved lineage. | test |
 | CORE-11 | Transfer eligibility intersects emit/accept and recorded encoding; missing advertisement closes transfer; certified FIPS 3/4/unknown levels close plaintext channels. | test |
-| CORE-D7 | Origin, approved lineage and GeneratedInProvider are distinct. Do not infer provider-attested attributes from an instance advertisement or GENERATED origin. | review |
+| CORE-D7 | Origin, approved lineage and extractability are distinct. Do not infer provider-attested per-key attributes from an instance advertisement or a GENERATED origin. | review |
 | CORE-D8 | Lifecycle state on a proto is not an enforced guard. Trace root/version checks before promising protection, historical use, deletion or shredding semantics. | review |
-| CORE-D9 | Mark accepted-but-unenforced fields, panic stubs, unconsumed proto additions, nonatomic versions and absent compensation/audit explicitly in plans. | review |
-| R1.4 | Coordinate policy/key/provider/template/crypto in service; do not merge contexts through sibling imports. | lint/review |
+| CORE-D9 | Mark accepted-but-unenforced fields, stub checks, unconsumed proto additions, nonatomic versions and absent compensation/audit explicitly in plans. | review |
+| R1.4 | Coordinate policy/key/provider/template/crypto in service; do not merge contexts through sibling imports. | lint (depguard, `citius-core/.golangci.yml`)/review |
 | R1.9 | New remote contracts use explicit safe data and narrow roles; current closure-bearing/unpaginated/material-bearing ports are not a completed remoting design. | review |
 | R4.4 | Plan positive and negative invariant controls with exact codes and no-side-effect checks, not only fake success paths. | review/tests |
