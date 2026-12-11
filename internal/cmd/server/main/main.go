@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -32,7 +31,8 @@ import (
 
 //nolint:cyclop
 func main() {
-	addr := flag.String("addr", ":50051", "gRPC listen address")
+	addr := flag.String("addr", "127.0.0.1:50051",
+		"gRPC listen address (host:port or unix:/path); with AUTH_ENABLED=false only loopback or unix: is allowed")
 	catalog := flag.String("catalog", defaultCatalogPath(), "path to standard_algorithms.json")
 	tlsCert := flag.String("tls-cert", os.Getenv("TLS_CERT_FILE"), "path to TLS certificate (PEM); required when AUTH_ENABLED=true")
 	tlsKey := flag.String("tls-key", os.Getenv("TLS_KEY_FILE"), "path to TLS private key (PEM); required when AUTH_ENABLED=true")
@@ -44,6 +44,8 @@ func main() {
 			"When true, reflection RPCs bypass authentication and authorization \u2014 a deliberate carve-out "+
 			"so `grpcurl list` works. Treat enabling this as exposing the API surface to anonymous callers.")
 	health := flag.Bool("grpc-health", false, "register the gRPC health service (default: false).")
+	allowRemote := flag.Bool("allow-unauthenticated-remote", os.Getenv("ALLOW_UNAUTHENTICATED_REMOTE") == "true",
+		"with AUTH_ENABLED=false, allow binding non-loopback addresses and turn off the REST Host check")
 	// TODO(mtls): add -mtls-ca to enable client-cert authentication as a defence-in-depth
 	// layer alongside bearer-token introspection. Tracked in the auth roadmap.
 	flag.Parse()
@@ -113,20 +115,23 @@ func main() {
 		registerHealthServer(srv)
 	}
 
-	err = startServer(ctx, srv, *addr, authCfg)
+	policy := listenPolicy{authEnabled: authCfg.Enabled, allowRemote: *allowRemote}
+	policy.logWarning(log.Default())
+
+	err = startServer(ctx, srv, *addr, policy, authCfg)
 	if err != nil {
 		log.Fatalf("failed to start server: %v", err)
 	}
 }
 
-func startServer(ctx context.Context, srv *grpc.Server, addr string, authCfg auth.Config) error {
+func startServer(ctx context.Context, srv *grpc.Server, addr string, policy listenPolicy, authCfg auth.Config) error {
 	go func() {
 		<-ctx.Done()
 		log.Println("shutting down gRPC server...")
 		srv.GracefulStop()
 	}()
 
-	lis, err := net.Listen("tcp", addr)
+	lis, err := policy.listen(addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
