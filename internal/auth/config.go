@@ -9,6 +9,7 @@ import (
 	"time"
 
 	engerr "github.com/agile-crypto/citius-core/errors"
+	zsrv "github.com/agile-crypto/zitadel-grpc-auth/server"
 )
 
 // Environment variable names. These are the contract surface between
@@ -80,6 +81,12 @@ type Config struct {
 	// enumerate the API surface. Production deployments should leave
 	// reflection unregistered entirely and this field false.
 	AllowUnauthenticatedReflection bool
+
+	// Introspector replaces the Zitadel SDK introspector. It is a test seam
+	// only: tests set a stub so the real interceptor chain and the real
+	// AuthorizeKey run without a Zitadel instance. LoadFromEnv never sets it,
+	// and production leaves it nil.
+	Introspector zsrv.Introspector
 }
 
 // LoadFromEnv reads every recognised env var and returns a populated
