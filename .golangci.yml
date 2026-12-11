@@ -31,6 +31,23 @@ linters:
         # docs/design-2026/MODULE_TOPOLOGY_EXECUTION_PLAN.md). Linting it is
         # that repo's own responsibility; keeping these rules here would just
         # be dead configuration matching zero files.
+        # ── SQL drivers come from citius-core ─────────────────────
+        # The dialects live in citius-core (sqlstore/postgres, sqlstore/sqlite),
+        # where they are tested; the server opens a database through them and
+        # never imports a driver itself.
+        no-direct-sql-driver:
+          list-mode: lax
+          files:
+            - '$all'
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: open PostgreSQL through github.com/agile-crypto/citius-core/sqlstore/postgres
+            - pkg: gorm.io/driver/postgres
+              desc: open PostgreSQL through github.com/agile-crypto/citius-core/sqlstore/postgres
+            - pkg: github.com/mattn/go-sqlite3
+              desc: open SQLite through github.com/agile-crypto/citius-core/sqlstore/sqlite
+            - pkg: gorm.io/driver/sqlite
+              desc: open SQLite through github.com/agile-crypto/citius-core/sqlstore/sqlite
         # ── Test-dependency fence ─────────────────────────────────
         no-test-deps-in-prod:
           list-mode: lax
