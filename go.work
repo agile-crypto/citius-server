@@ -4,7 +4,3 @@ use (
 	.
 	./vault-storage
 )
-
-// TEMPORARY (storage/postgres-on-core): build against the local citius-core
-// until v0.5.0 is tagged. Remove this replace and bump both go.mod files then.
-replace github.com/agile-crypto/citius-core => ../citius-core
