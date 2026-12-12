@@ -1,54 +1,64 @@
 // Package main is the entry-point for the standalone CaaS gRPC server.
 //
-//  - Parse flags and build Config.
-//  - Call NewServer (all wiring lives in wire.go).
-//  - Load auth.Config from environment and Build interceptors.
-//  - Optionally enable TLS (required when AUTH_ENABLED=true).
-//  - Start a gRPC listener.
-//  - Block until SIGINT / SIGTERM, then shut down gracefully.
-
+//   - Parse flags into a runConfig and load auth.Config from environment.
+//   - run wires the factory set, builds the external gRPC server and, when
+//     -http-addr is set, an in-process one that the REST gateway calls
+//     (citius-server#32, ADR 0001), both from newGRPCServer.
+//   - The listener policy keeps an auth-off server local-only (ADR 0002).
+//   - Block until SIGINT / SIGTERM or a listener fails, then shut down:
+//     HTTP first, then both gRPC servers.
 package main
 
 import (
 	"context"
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 
 	"github.com/agile-crypto/citius-server/internal/auth"
-	"github.com/agile-crypto/citius-server/internal/cmd/server"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/health"
-	healthpb "google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/reflection"
+	"github.com/agile-crypto/citius-server/internal/rest"
 )
 
-//nolint:cyclop
 func main() {
-	addr := flag.String("addr", "127.0.0.1:50051",
+	cfg := runConfig{}
+	flag.StringVar(&cfg.addr, "addr", "127.0.0.1:50051",
 		"gRPC listen address (host:port or unix:/path); with AUTH_ENABLED=false only loopback or unix: is allowed")
-	catalog := flag.String("catalog", defaultCatalogPath(), "path to standard_algorithms.json")
-	tlsCert := flag.String("tls-cert", os.Getenv("TLS_CERT_FILE"), "path to TLS certificate (PEM); required when AUTH_ENABLED=true")
-	tlsKey := flag.String("tls-key", os.Getenv("TLS_KEY_FILE"), "path to TLS private key (PEM); required when AUTH_ENABLED=true")
-	fipsConfig := flag.String("fips-config", os.Getenv("OPENSSL_FIPS_CONFIG"),
+	flag.StringVar(&cfg.httpAddr, "http-addr", os.Getenv("HTTP_ADDR"),
+		"REST/JSON listen address (host:port or unix:/path); empty (the default) opens no HTTP port")
+	flag.StringVar(&cfg.catalog, "catalog", defaultCatalogPath(), "path to standard_algorithms.json")
+	flag.StringVar(&cfg.tlsCert, "tls-cert", os.Getenv("TLS_CERT_FILE"),
+		"path to TLS certificate (PEM); required when AUTH_ENABLED=true; used by gRPC and REST")
+	flag.StringVar(&cfg.tlsKey, "tls-key", os.Getenv("TLS_KEY_FILE"),
+		"path to TLS private key (PEM); required when AUTH_ENABLED=true; used by gRPC and REST")
+	flag.StringVar(&cfg.fipsConfig, "fips-config", os.Getenv("OPENSSL_FIPS_CONFIG"),
 		"path to an OpenSSL config activating the fips provider (see openssl.WithFIPS); "+
 			"when unset, no openssl-fips provider is registered")
-	enableReflection := flag.Bool("grpc-reflection", os.Getenv("GRPC_REFLECTION") == "true",
+	flag.BoolVar(&cfg.reflection, "grpc-reflection", os.Getenv("GRPC_REFLECTION") == "true",
 		"register the gRPC reflection service. Default false; production deployments should leave it off. "+
 			"When true, reflection RPCs bypass authentication and authorization \u2014 a deliberate carve-out "+
 			"so `grpcurl list` works. Treat enabling this as exposing the API surface to anonymous callers.")
-	health := flag.Bool("grpc-health", false, "register the gRPC health service (default: false).")
-	allowRemote := flag.Bool("allow-unauthenticated-remote", os.Getenv("ALLOW_UNAUTHENTICATED_REMOTE") == "true",
+	flag.BoolVar(&cfg.health, "grpc-health", false, "register the gRPC health service (default: false).")
+	flag.BoolVar(&cfg.allowRemote, "allow-unauthenticated-remote", os.Getenv("ALLOW_UNAUTHENTICATED_REMOTE") == "true",
 		"with AUTH_ENABLED=false, allow binding non-loopback addresses and turn off the REST Host check")
+	maxBody := flag.String("http-max-body-bytes", os.Getenv("HTTP_MAX_BODY_BYTES"),
+		"largest REST request body in bytes (default 4194304)")
 	// TODO(mtls): add -mtls-ca to enable client-cert authentication as a defence-in-depth
 	// layer alongside bearer-token introspection. Tracked in the auth roadmap.
 	flag.Parse()
+
+	cfg.httpMaxBodyBytes = rest.DefaultMaxBodyBytes
+	if *maxBody != "" {
+		n, err := strconv.ParseInt(*maxBody, 10, 64)
+		if err != nil || n <= 0 {
+			log.Fatal("-http-max-body-bytes: must be a positive integer")
+		}
+		cfg.httpMaxBodyBytes = n
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -57,91 +67,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("auth config: %v", err)
 	}
-	// Reflection-on-with-auth-on means an unauthenticated peer can list
-	// the API surface. The operator opts in by setting -grpc-reflection;
-	// we honour that by carving reflection out of the policy map.
-	authCfg.AllowUnauthenticatedReflection = *enableReflection
+	cfg.auth = authCfg
 
-	authOpts, authCloser, err := auth.Build(authCfg)
-	if err != nil {
-		log.Fatalf("auth build: %v", err)
+	if err := run(ctx, cfg, log.Default(), nil); err != nil {
+		log.Fatalf("server: %v", err)
 	}
-	defer func() {
-		if authCloser != nil {
-			if cerr := authCloser.Close(); cerr != nil {
-				log.Printf("auth closer: %v", cerr)
-			}
-		}
-	}()
-
-	serverOpts := append([]grpc.ServerOption{}, authOpts...)
-
-	// Hard guard: bearer-token auth on plaintext is a credential-leak
-	// vector. Require TLS whenever auth is enabled.
-	if authCfg.Enabled {
-		if *tlsCert == "" || *tlsKey == "" {
-			log.Fatalf("AUTH_ENABLED=true requires -tls-cert and -tls-key (or TLS_CERT_FILE/TLS_KEY_FILE env)")
-		}
-	}
-	if *tlsCert != "" && *tlsKey != "" {
-		creds, credsErr := credentials.NewServerTLSFromFile(*tlsCert, *tlsKey)
-		if credsErr != nil {
-			log.Fatalf("load tls credentials: %v", credsErr)
-		}
-		serverOpts = append(serverOpts, grpc.Creds(creds))
-		log.Printf("TLS enabled (cert=%s)", *tlsCert) //nolint:gosec // cert path from operator-controlled flag
-	}
-
-	factorySet, err := server.WireFactorySet(ctx, server.Config{
-		CatalogPath:    *catalog,
-		FIPSConfigPath: *fipsConfig,
-	})
-	if err != nil {
-		log.Fatalf("wiring failed: %v", err)
-	}
-	services := server.ServedServices()
-
-	srv := grpc.NewServer(serverOpts...)
-	err = server.RegisterAll(ctx, srv, services, factorySet)
-	if err != nil {
-		log.Fatalf("failed to register all services: %v", err)
-	}
-	if *enableReflection {
-		reflection.Register(srv)
-		log.Println("gRPC reflection registered")
-	}
-	// Register health server
-	if *health {
-		registerHealthServer(srv)
-	}
-
-	policy := listenPolicy{authEnabled: authCfg.Enabled, allowRemote: *allowRemote}
-	policy.logWarning(log.Default())
-
-	err = startServer(ctx, srv, *addr, policy, authCfg)
-	if err != nil {
-		log.Fatalf("failed to start server: %v", err)
-	}
-}
-
-func startServer(ctx context.Context, srv *grpc.Server, addr string, policy listenPolicy, authCfg auth.Config) error {
-	go func() {
-		<-ctx.Done()
-		log.Println("shutting down gRPC server...")
-		srv.GracefulStop()
-	}()
-
-	lis, err := policy.listen(addr)
-	if err != nil {
-		return fmt.Errorf("failed to listen on %s: %w", addr, err)
-	}
-	defer lis.Close()
-
-	log.Printf("CaaS gRPC server listening on %s (auth_enabled=%t)", lis.Addr(), authCfg.Enabled)
-	if err := srv.Serve(lis); err != nil {
-		return fmt.Errorf("failed to serve gRPC: %w", err)
-	}
-	return nil
 }
 
 // defaultCatalogPath returns the path to standard_algorithms.json relative
@@ -153,13 +83,4 @@ func defaultCatalogPath() string {
 		return "proto/standard_algorithms.json"
 	}
 	return filepath.Join(filepath.Dir(f), "..", "..", "..", "proto", "standard_algorithms.json")
-}
-
-// registerHealthServer registers the gRPC health service and sets the initial
-// status to SERVING for all services. This allows clients to check the health
-// of the server.
-func registerHealthServer(srv *grpc.Server) {
-	healthServer := health.NewServer()
-	healthpb.RegisterHealthServer(srv, healthServer)
-	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 }
