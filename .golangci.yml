@@ -52,6 +52,8 @@ linters:
           msg: return errors; os.Exit belongs in main() only
         - pattern: '^log\.(Fatal|Panic).*$'
           msg: use error returns; no log.Fatal in library code
+        - pattern: '^.*\.Register\w+HandlerServer$'
+          msg: REST must go through the in-process gRPC connection (ADR 0001, citius-server#32)
     gocognit:
       min-complexity: 20
     govet:
