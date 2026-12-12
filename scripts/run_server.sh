@@ -15,7 +15,7 @@ ZITADEL_DIR=bootstrap/zitadel
 ZITADEL_ENV_FILE=$ZITADEL_DIR/citius-zitadel.env
 ZITADEL_TLS_CERT=$ZITADEL_DIR/certs/local.crt
 ZITADEL_TLS_KEY=$ZITADEL_DIR/certs/local.key
-ADDR=:50051
+ADDR=127.0.0.1:50051
 CATALOG=proto/standard_algorithms.json
 set -e
 

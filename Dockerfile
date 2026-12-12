@@ -88,4 +88,8 @@ RUN test -r "$OPENSSL_FIPS_CONFIG" && test -r /etc/citius/fips/fipsmodule.cnf
 
 EXPOSE 50051
 ENTRYPOINT ["/app/caas-server"]
-CMD ["-addr", ":50051", "-catalog", "/app/proto/standard_algorithms.json"]
+# With AUTH_ENABLED=false the server binds loopback only (citius-server#32),
+# which is not reachable through `docker run -p`. For a local container with
+# auth off, override the command with -addr :50051 -allow-unauthenticated-remote
+# (see README); otherwise turn auth on with TLS.
+CMD ["-addr", "127.0.0.1:50051", "-catalog", "/app/proto/standard_algorithms.json"]
