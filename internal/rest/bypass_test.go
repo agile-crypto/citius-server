@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,11 +43,15 @@ func TestNoBypassInNonTestCode(t *testing.T) {
 	require.Equal(t, []string{"internal/cmd/server/main/run.go:newGRPCServer"}, newServerSites)
 }
 
+// repoRoot is the repository root, two levels above this file. It is not
+// asked of git: a git hook (the pre-push CI gate) exports GIT_DIR, and with it
+// set git takes the current directory, this package's, as the top of the work
+// tree.
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
-	require.NoError(t, err)
-	return strings.TrimSpace(string(out))
+	_, file, _, ok := runtime.Caller(0)
+	require.True(t, ok, "runtime.Caller")
+	return filepath.Join(filepath.Dir(file), "..", "..")
 }
 
 var (

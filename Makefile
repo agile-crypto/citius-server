@@ -1,11 +1,12 @@
 # Server — Makefile
 #
 # Targets:
-#   ci          — CI entry point: lint + test-race + smoke (merge gate)
+#   ci          — CI entry point: lint + test-race + test-vault + smoke (merge gate)
 #   build       — compile all internal packages
 #   docker-build — build the local citius-server container image
 #   test        — run all tests (no race detector)
 #   test-race   — run all tests with race detector
+#   test-vault  — run the Vault-plugin tests (vault_plugin build tag)
 #   test-cover  — run tests with coverage report
 #   smoke       — run smoke tests under test/smoke/...
 #   vet         — go vet
@@ -22,10 +23,9 @@
 #   zitadel-up-server — boot Zitadel with the containerized Citius server
 #   hooks       — install .githooks/ as the local git hooks directory (run once per clone)
 
-.PHONY: help build docker-build test test-race test-cover smoke vet lint lint-go lint-proto
+.PHONY: help build docker-build test test-race test-vault test-cover smoke vet lint lint-go lint-proto
 .PHONY: fmt proto generate clean ci test-pkg run run-dev run-dev-tls hooks _hooks-check
 .PHONY: zitadel-up zitadel-up-server zitadel-up-dev zitadel-down zitadel-reset zitadel-reset-dev zitadel-nuke zitadel-env zitadel-login zitadel-login-all zitadel-smoke test-integration-auth-e2e test-integration-auth-human-e2e test-integration-auth-e2e-macos-podman
-.PHONY: proto-update-api
 
 # Default goal: print help when `make` is run with no arguments.
 .DEFAULT_GOAL := help
@@ -45,6 +45,7 @@ help: ## Show this help (list all available targets)
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "BIN_DIR"  "build output directory" "$(BIN_DIR)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "CONTAINER_ENGINE" "container CLI for docker-build" "$(CONTAINER_ENGINE)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_PREFIX" "OpenSSL 3.5+ install used for cgo" "$(OPENSSL_PREFIX)"
+	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_LIBDIR" "OpenSSL library directory" "$(OPENSSL_LIBDIR)"
 	@printf "  \033[33m%-14s\033[0m %s (e.g. PKG=internal/core)\n" "PKG" "package for test-pkg"
 	@printf "\n\033[1mExamples:\033[0m\n"
 	@printf "  make run ADDR=:9000\n"
@@ -72,14 +73,25 @@ MODULE := github.com/agile-crypto/citius-server
 # recipe below is built and linked against OPENSSL_PREFIX instead; override
 # it for a different install location, e.g. `make test OPENSSL_PREFIX=/usr`.
 # ---------------------------------------------------------------------------
+#
+# The library directory depends on the OS: OpenSSL's Configure installs into
+# lib/ on macOS (Homebrew included) and into lib64/ on 64-bit Linux, which is
+# also what CI builds (--libdir=lib64). Override OPENSSL_LIBDIR for an install
+# that differs, e.g. `make test OPENSSL_LIBDIR=/usr/lib/x86_64-linux-gnu`.
+# ---------------------------------------------------------------------------
 OPENSSL_PREFIX ?= /opt/openssl3.5.2
-export PKG_CONFIG_PATH := $(OPENSSL_PREFIX)/lib64/pkgconfig:$(PKG_CONFIG_PATH)
-export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_PREFIX)/lib64 $(CGO_LDFLAGS)
+ifeq ($(shell uname -s),Darwin)
+OPENSSL_LIBDIR ?= $(OPENSSL_PREFIX)/lib
+else
+OPENSSL_LIBDIR ?= $(OPENSSL_PREFIX)/lib64
+endif
+export PKG_CONFIG_PATH := $(OPENSSL_LIBDIR)/pkgconfig:$(PKG_CONFIG_PATH)
+export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_LIBDIR) $(CGO_LDFLAGS)
 
 # ---------------------------------------------------------------------------
 # CI gate — MUST pass before merge
 # ---------------------------------------------------------------------------
-ci: _hooks-check lint test-race smoke ## CI entry point: lint + test-race + smoke (merge gate)
+ci: _hooks-check lint test-race test-vault smoke ## CI entry point: lint + test-race + test-vault + smoke (merge gate)
 
 # Warn (not fail) if the git hooks have not been installed in this clone.
 _hooks-check:
@@ -148,6 +160,10 @@ test-race: ## Run all unit tests with the race detector
 	# setup-auth is its own module, outside go.work.
 	cd bootstrap/zitadel/setup-auth && GOWORK=off go test ./... -race -count=1
 
+test-vault: ## Run the Vault-plugin tests (vault_plugin build tag) in vault-storage
+	# vault-storage/app and vault-storage/integration only build with the tag.
+	go test -tags vault_plugin ./vault-storage/... -race -count=1
+
 test-cover: ## Run tests and generate HTML coverage report
 	go test ./internal/... ./vault-storage/... -coverprofile=coverage.out -count=1
 	go tool cover -html=coverage.out -o coverage.html
@@ -198,18 +214,6 @@ proto: ## Generate Go code from proto definitions (buf generate)
 	# github.com/agile-crypto/citius-api-go dependency instead.
 	cd proto && buf generate --path server
 	@echo "Proto generation complete"
-
-# ---------------------------------------------------------------------------
-# Proto code generation
-# ---------------------------------------------------------------------------
-
-API_REPO_URL := git@github.ibm.com:citius/api.git
-PROTO_PACKAGES := messages,services,types
-PROTO_FOLDER := proto
-TMP_DIR_PROTO := tmp_proto
-
-proto-update-api: ## Update the API proto definitions to match the latest version of the API specification (as defined by the main branch of the API repo)
-	@bash scripts/update_api_proto.sh "$(API_REPO_URL)" "$(MODULE)" "$(PROTO_PACKAGES)" "$(PROTO_FOLDER)" "$(TMP_DIR_PROTO)"
 
 # ---------------------------------------------------------------------------
 # Go generate

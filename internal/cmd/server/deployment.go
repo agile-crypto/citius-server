@@ -7,7 +7,8 @@ import (
 	engerr "github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-core/policy"
 	"github.com/agile-crypto/citius-core/provider"
-	"github.com/agile-crypto/citius-core/service"
+	cryptosvc "github.com/agile-crypto/citius-core/service/crypto"
+	keysvc "github.com/agile-crypto/citius-core/service/key"
 	"github.com/agile-crypto/citius-core/template"
 	cryptogrpc "github.com/agile-crypto/citius-server/internal/grpc/crypto"
 	discogrpc "github.com/agile-crypto/citius-server/internal/grpc/discovery"
@@ -58,8 +59,8 @@ const (
 // A nil field means the capability was not configured; Validate reports the
 // combinations that cannot work.
 type FactorySet struct {
-	Keys      service.KeyOrchestratorFactory
-	Crypto    service.CryptoOrchestratorFactory
+	Keys      keysvc.OrchestratorFactory
+	Crypto    cryptosvc.OrchestratorFactory
 	Policy    policy.EngineFactory
 	Instances provider.InstanceManagerFactory
 	Templates template.RegistryFactory
@@ -153,6 +154,7 @@ func (s Services) Validate(f FactorySet) error {
 		reqs = append(reqs,
 			requirement{"Crypto", "crypto orchestrator factory", f.Crypto != nil},
 			requirement{"Crypto", "key authorization check", f.AuthorizeKey != nil},
+			requirement{"Crypto", "policy authorization check", f.AuthorizePolicy != nil},
 		)
 	}
 	if s.CryptoPolicy {
@@ -240,7 +242,7 @@ func BuildHandlers(ctx context.Context, s Services, f FactorySet) (*Handlers, er
 		handlers.KeyManagement = h
 	}
 	if s.Crypto {
-		h, err := cryptogrpc.New(ctx, f.Crypto, f.AuthorizeKey)
+		h, err := cryptogrpc.New(ctx, f.Crypto, f.AuthorizeKey, f.AuthorizePolicy)
 		if err != nil {
 			return nil, engerr.Wrap(ctx, registerOp, err)
 		}

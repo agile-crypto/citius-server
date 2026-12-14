@@ -26,7 +26,3 @@ scripts/run_server.sh                      # or: citius-server --fips-config "$O
 ```
 
 On upstream OpenSSL the script runs `openssl fipsinstall` and includes the resulting `fipsmodule.cnf`. On RHEL and Fedora, where `fipsinstall` is disabled and the vendor `fips.so` checks itself, it activates the module directly. The FIPS smoke tests read the same variable, and skip when it is unset and no system `fipsmodule.cnf` exists.
-
-## 3. Updating the API Proto defintions
-
-The script `update_api_proto.sh` can be used to pull the latest `proto` of the API repository into this repository, and re-generated the Go code for those protos. If the layout is changed, it may be necessary to remove the `gen` folder before running the script, to avoid old and new proto definitions to co-exist. 

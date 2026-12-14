@@ -50,24 +50,24 @@ func TestErrorBody(t *testing.T) {
 	requireRefusal(t, e.do(t, http.MethodGet, "/v1/nothing-here", ""), 404, 5, "not found")
 	requireRefusal(t, e.do(t, http.MethodGet, "/v1/sign/k", ""), 405, 12, "method not allowed")
 
-	// A stub RPC: ListCryptoPolicies stays Unimplemented.
-	r := e.do(t, http.MethodGet, "/v1/policies", "")
+	// A stub RPC: Digest stays Unimplemented.
+	r := e.do(t, http.MethodPost, "/v1/digest", `{}`)
 	require.Equal(t, http.StatusNotImplemented, r.status, r.body)
 	require.Equal(t, float64(12), r.json["code"])
 	require.Len(t, r.json, 2, r.body)
 }
 
-// TC-20: what POST /v1/verify/publickey reaches at the pinned citius-api-go
-// v0.3.0 is pinned as is, and a key name with "/" is 404.
+// TC-20: POST /v1/verify/publickey reaches VerifyWithPublicKey (the route the
+// pinned citius-api-go adds), not Verify of a key named "publickey"; a key
+// name with "/" is 404.
 func TestRouteClash_And_SlashInName(t *testing.T) {
 	e := newEnv(t, envOpts{})
 
-	// v0.3.0 has no VerifyWithPublicKey route, so "publickey" is a key name
-	// for Verify; no such key exists.
+	// No public key in the body: VerifyWithPublicKey refuses it as
+	// InvalidArgument. Verify of a missing key would be NotFound instead.
 	r := e.do(t, http.MethodPost, "/v1/verify/publickey", `{"input":"AA==","signature":"AA=="}`)
-	require.Equal(t, http.StatusNotFound, r.status, r.body)
-	require.Equal(t, float64(5), r.json["code"])
-	require.NotEqual(t, "not found", r.json["message"], "should be the domain NotFound, not the routing one")
+	require.Equal(t, http.StatusBadRequest, r.status, r.body)
+	require.Equal(t, float64(3), r.json["code"])
 
 	requireRefusal(t, e.do(t, http.MethodGet, "/v1/keys/a/b", ""), 404, 5, "not found")
 	requireRefusal(t, e.do(t, http.MethodGet, "/v1/keys/a%2Fb", ""), 404, 5, "not found")

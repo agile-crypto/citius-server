@@ -4,14 +4,13 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hashicorp/vault/sdk/logical"
+	"github.com/agile-crypto/citius-core/storage"
 
 	api "github.com/agile-crypto/citius-api-go/gen/go/types"
 	"github.com/agile-crypto/citius-core/provider"
 	"github.com/agile-crypto/citius-core/template"
 	providerpb "github.com/agile-crypto/citius-provider-go/gen/provider"
 	"github.com/agile-crypto/citius-server/internal/app"
-	internaltemplate "github.com/agile-crypto/vault-storage/template"
 )
 
 // ============================================================================
@@ -147,7 +146,7 @@ var (
 	_ provider.Signer                      = (*signOnlyProvider)(nil)
 )
 
-// newTestTemplateRegistry creates a VaultRegistry backed by InmemStorage and
+// newTestTemplateRegistry creates a StorageRegistry backed by InmemStorage and
 // registers the given template IDs as active templates with no
 // scoped_capabilities — equivalent to a template declaring no operations, so
 // ValidateProviderCapabilities' capability check requires nothing of a
@@ -155,9 +154,9 @@ var (
 func newTestTemplateRegistry(t *testing.T, templateIDs ...string) template.Registry {
 	t.Helper()
 	ctx := context.Background()
-	reg, err := internaltemplate.NewVaultRegistry(ctx, &logical.InmemStorage{})
+	reg, err := template.NewStorageRegistry(ctx, &storage.InmemStorage{})
 	if err != nil {
-		t.Fatalf("NewVaultRegistry: %v", err)
+		t.Fatalf("NewStorageRegistry: %v", err)
 	}
 	for _, id := range templateIDs {
 		err = reg.Register(ctx, template.NewTemplate(&api.TemplateInfo{
@@ -178,9 +177,9 @@ func newTestTemplateRegistry(t *testing.T, templateIDs ...string) template.Regis
 func newTestTemplateRegistryWithOps(t *testing.T, templateID string, ops ...api.CryptoOperation) template.Registry {
 	t.Helper()
 	ctx := context.Background()
-	reg, err := internaltemplate.NewVaultRegistry(ctx, &logical.InmemStorage{})
+	reg, err := template.NewStorageRegistry(ctx, &storage.InmemStorage{})
 	if err != nil {
-		t.Fatalf("NewVaultRegistry: %v", err)
+		t.Fatalf("NewStorageRegistry: %v", err)
 	}
 	err = reg.Register(ctx, template.NewTemplate(&api.TemplateInfo{
 		TemplateId: templateID,

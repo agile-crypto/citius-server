@@ -91,12 +91,7 @@ func run(ctx context.Context, cfg runConfig, logger *log.Logger, h *hooks) error
 	}
 	policy.logWarning(logger)
 
-	// Reflection-on-with-auth-on means an unauthenticated peer can list
-	// the API surface. The operator opts in by setting -grpc-reflection;
-	// we honour that by carving reflection out of the policy map.
-	authCfg := cfg.auth
-	authCfg.AllowUnauthenticatedReflection = cfg.reflection
-	authOpts, authCloser, err := auth.Build(authCfg)
+	authOpts, authCloser, err := auth.Build(cfg.auth)
 	if err != nil {
 		return fmt.Errorf("auth build: %w", err)
 	}

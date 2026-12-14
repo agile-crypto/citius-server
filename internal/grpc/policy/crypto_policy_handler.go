@@ -2,12 +2,17 @@ package policygrpc
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	messagespb "github.com/agile-crypto/citius-api-go/gen/go/messages"
 	servicespb "github.com/agile-crypto/citius-api-go/gen/go/services"
+	core "github.com/agile-crypto/citius-core"
 	engerr "github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-core/policy"
+	"github.com/agile-crypto/citius-server/internal/grpc/paging"
 	grpcstatus "github.com/agile-crypto/citius-server/internal/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // CryptoPolicyHandler serves services.CryptoPolicyService — CRUD over crypto
@@ -93,8 +98,8 @@ func (h *CryptoPolicyHandler) ReadCryptoPolicy(ctx context.Context, req *message
 		PolicyDocument: string(p.RulesJSON()),
 		Format:         policyFormatJSON,
 		Version:        p.Version(),
-		CreatedAt:      p.CreateTime(),
-		UpdatedAt:      p.UpdateTime(),
+		CreatedAt:      proto.CloneOf(p.CreateTime().GetTimestamp()),
+		UpdatedAt:      proto.CloneOf(p.UpdateTime().GetTimestamp()),
 	}, nil
 }
 
@@ -158,8 +163,66 @@ func checkFormat(ctx context.Context, op engerr.Op, format string) error {
 }
 
 // ListCryptoPolicies handles the ListCryptoPolicies RPC.
+//
+// It returns the name of every policy the caller may read, ordered by name.
+// A policy the caller is forbidden to read is left out rather than failing
+// the listing; any other authorization failure (an unauthenticated caller)
+// fails it. name_prefix, when set, keeps only the names that start with it.
+//
+// Paging: page_size 0 returns every match. Otherwise the response holds at
+// most page_size policies and, when more remain, a next_page_token to pass
+// back as page_token. The token is opaque to clients.
 func (h *CryptoPolicyHandler) ListCryptoPolicies(ctx context.Context, req *messagespb.ListCryptoPoliciesRequest) (*messagespb.ListCryptoPoliciesResponse, error) {
-	return h.UnimplementedCryptoPolicyServiceServer.ListCryptoPolicies(ctx, req)
+	const listOp engerr.Op = cryptoPolicyHandlerOp + ".ListCryptoPolicies"
+
+	engine, err := h.policy(ctx)
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(engerr.Wrap(ctx, listOp, err))
+	}
+	policies, err := engine.ListPolicies(ctx)
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(engerr.Wrap(ctx, listOp, err))
+	}
+
+	names, err := h.visiblePolicyNames(ctx, listOp, req.GetNamePrefix(), policies)
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(err)
+	}
+
+	start, end, next, err := paging.Window(len(names), req.GetPageSize(), req.GetPageToken())
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(engerr.New(ctx, listOp, engerr.CodeInvalidArgument, err.Error()))
+	}
+
+	summaries := make([]*messagespb.PolicySummary, 0, end-start)
+	for _, name := range names[start:end] {
+		summaries = append(summaries, &messagespb.PolicySummary{
+			Name: name,
+			// TODO: complete policy summary
+		})
+	}
+	return &messagespb.ListCryptoPoliciesResponse{Policies: summaries, NextPageToken: next}, nil
+}
+
+// visiblePolicyNames keeps the names of the policies that start with prefix
+// and that the caller may read, ordered by name. A forbidden policy is
+// dropped; any other authorization error is returned.
+func (h *CryptoPolicyHandler) visiblePolicyNames(ctx context.Context, op engerr.Op, prefix string, policies []*policy.Policy) ([]string, error) {
+	names := make([]string, 0, len(policies))
+	for _, p := range policies {
+		if p == nil || !strings.HasPrefix(p.Name(), prefix) {
+			continue
+		}
+		if err := h.authorizePolicy(ctx, op, p.Name()); err != nil {
+			if engerr.IsPolicyViolation(err) {
+				continue
+			}
+			return nil, err
+		}
+		names = append(names, p.Name())
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // EvaluatePolicy handles the EvaluatePolicy RPC: a dry-run of the policy rules
@@ -173,4 +236,42 @@ func (h *CryptoPolicyHandler) EvaluatePolicy(ctx context.Context, req *messagesp
 // in the response, not as an RPC error.
 func (h *CryptoPolicyHandler) BatchEvaluatePolicy(ctx context.Context, req *messagespb.BatchEvaluatePolicyRequest) (*messagespb.BatchEvaluatePolicyResponse, error) {
 	return h.UnimplementedCryptoPolicyServiceServer.BatchEvaluatePolicy(ctx, req)
+}
+
+// ListAllowedAlgorithms handles the ListAllowedAlgorithms RPC — returns the
+// set of algorithm templates that are allowed by the given policy.
+func (h *CryptoPolicyHandler) ListAllowedAlgorithms(ctx context.Context, req *messagespb.ListAllowedAlgorithmsRequest) (*messagespb.ListAllowedAlgorithmsResponse, error) {
+	const op engerr.Op = cryptoPolicyHandlerOp + ".ListAllowedAlgorithms"
+
+	policyName := req.GetPolicyName()
+	if policyName == "" {
+		return nil, grpcstatus.ToStatusError(engerr.New(ctx, op, engerr.CodeInvalidArgument, "name is required"))
+	}
+	if err := h.authorizePolicy(ctx, op, policyName); err != nil {
+		return nil, grpcstatus.ToStatusError(err)
+	}
+
+	engine, err := h.policy(ctx)
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(engerr.Wrap(ctx, op, err))
+	}
+
+	var scopeSpec *core.ScopeSpecification
+	if req.Filters != nil {
+		scopeSpec, err = core.ScopeSpecificationFromProto(ctx, req.Filters)
+		if err != nil {
+			return nil, grpcstatus.ToStatusError(engerr.Wrap(ctx, op, err))
+		}
+	}
+	allowedTemplates, err := engine.AllowedTemplates(ctx, policyName, scopeSpec)
+	if err != nil {
+		return nil, grpcstatus.ToStatusError(engerr.Wrap(ctx, op, err))
+	}
+
+	return &messagespb.ListAllowedAlgorithmsResponse{
+		PolicyName:       policyName,
+		PolicyVersion:    -1, // Not supported yet
+		AllowedTemplates: allowedTemplates,
+	}, nil
+
 }

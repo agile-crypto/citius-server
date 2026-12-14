@@ -22,6 +22,7 @@ import (
 
 	"github.com/agile-crypto/citius-server/internal/auth"
 	"github.com/agile-crypto/citius-server/internal/rest"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 func main() {
@@ -42,7 +43,13 @@ func main() {
 		"register the gRPC reflection service. Default false; production deployments should leave it off. "+
 			"When true, reflection RPCs bypass authentication and authorization \u2014 a deliberate carve-out "+
 			"so `grpcurl list` works. Treat enabling this as exposing the API surface to anonymous callers.")
-	flag.BoolVar(&cfg.health, "grpc-health", false, "register the gRPC health service (default: false).")
+	healthProbe := flag.String("health-probe", "",
+		"probe mode: call grpc.health.v1.Health/Check on this address (e.g. localhost:50051), "+
+			"exit 0 if SERVING and 1 otherwise, without starting a server. For container healthchecks.")
+	healthProbePlaintext := flag.Bool("health-probe-plaintext", false,
+		"with -health-probe, connect without TLS (only for servers started without -tls-cert/-tls-key).")
+	flag.BoolVar(&cfg.health, "grpc-health", false, "register the gRPC health service (default: false). When true, grpc.health.v1.Health/Check "+
+		"bypasses authentication and authorization so probes need no token; it only reveals the serving status.")
 	flag.BoolVar(&cfg.allowRemote, "allow-unauthenticated-remote", os.Getenv("ALLOW_UNAUTHENTICATED_REMOTE") == "true",
 		"with AUTH_ENABLED=false, allow binding non-loopback addresses and turn off the REST Host check")
 	maxBody := flag.String("http-max-body-bytes", os.Getenv("HTTP_MAX_BODY_BYTES"),
@@ -50,6 +57,14 @@ func main() {
 	// TODO(mtls): add -mtls-ca to enable client-cert authentication as a defence-in-depth
 	// layer alongside bearer-token introspection. Tracked in the auth roadmap.
 	flag.Parse()
+
+	if *healthProbe != "" {
+		if err := runHealthProbe(context.Background(), *healthProbe, *healthProbePlaintext); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cfg.httpMaxBodyBytes = rest.DefaultMaxBodyBytes
 	if *maxBody != "" {
@@ -66,6 +81,16 @@ func main() {
 	authCfg, err := auth.LoadFromEnv()
 	if err != nil {
 		log.Fatalf("auth config: %v", err)
+	}
+	// Reflection-on-with-auth-on means an unauthenticated peer can list
+	// the API surface. The operator opts in by setting -grpc-reflection;
+	// we honour that by carving reflection out of the policy map.
+	authCfg.AllowUnauthenticatedReflection = cfg.reflection
+	// Health probes (container healthchecks, kubelet gRPC probes) carry no
+	// token, and the auth layer denies any method it has no policy for. Make
+	// Health/Check public only when the operator registers the service.
+	if cfg.health {
+		authCfg.PublicMethods = append(authCfg.PublicMethods, healthpb.Health_Check_FullMethodName)
 	}
 	cfg.auth = authCfg
 

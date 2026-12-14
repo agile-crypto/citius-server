@@ -1,7 +1,8 @@
-//go:build vault_plugin
-
-// Package integration_test contains end-to-end tests for the CaaS core.
-// These tests wire the entire system via vault.NewService → ForStorage and
+// Package integration contains end-to-end tests for the CaaS core.
+// These tests wire the entire system via requestWiring → ForStorage, over the
+// same internal/storage repositories and storage.InmemStorage as the gRPC
+// server (the *_vault_test.go files run the same tests through vault.Service
+// and Vault's logical.Storage, under the vault_plugin build tag), and
 // verify that all components (orchestrators, policy, template registry,
 // provider registry) work together through the factory wiring.
 //
@@ -11,7 +12,7 @@
 //   - Verify returns true iff signature == input
 //
 // This makes tests 100% hermetic — no real crypto, no external dependencies.
-package integration_test
+package integration
 
 import (
 	"context"
@@ -23,18 +24,15 @@ import (
 	api "github.com/agile-crypto/citius-api-go/gen/go/types"
 	core "github.com/agile-crypto/citius-core"
 	"github.com/agile-crypto/citius-core/crypto"
-	corepolicy "github.com/agile-crypto/citius-core/policy"
+	"github.com/agile-crypto/citius-core/key"
+	"github.com/agile-crypto/citius-core/policy"
 	"github.com/agile-crypto/citius-core/provider"
-	"github.com/agile-crypto/citius-core/service"
-	coretemplate "github.com/agile-crypto/citius-core/template"
+	cryptosvc "github.com/agile-crypto/citius-core/service/crypto"
+	keysvc "github.com/agile-crypto/citius-core/service/key"
+	"github.com/agile-crypto/citius-core/storage"
+	"github.com/agile-crypto/citius-core/template"
 	"github.com/agile-crypto/citius-server/internal/app"
-	"github.com/agile-crypto/citius-server/internal/app/vault"
 	"github.com/agile-crypto/citius-server/internal/provider/loopback"
-	"github.com/agile-crypto/citius-server/internal/storage"
-	"github.com/agile-crypto/vault-storage/key"
-	"github.com/agile-crypto/vault-storage/policy"
-	"github.com/agile-crypto/vault-storage/template"
-	"github.com/hashicorp/vault/sdk/logical"
 )
 
 // ============================================================================
@@ -47,35 +45,20 @@ func catalogPath() string {
 	return filepath.Join(filepath.Dir(f), "..", "..", "proto", "standard_algorithms.json")
 }
 
-// noopInstanceManager is a minimal stub satisfying provider.InstanceManager.
-// The integration tests do not exercise provider instance CRUD.
-type noopInstanceManager struct{}
-
-func (n *noopInstanceManager) Create(_ context.Context, pi *provider.Instance) (*provider.Instance, error) {
-	return pi, nil
-}
-func (n *noopInstanceManager) Read(_ context.Context, _ string) (*provider.Instance, error) {
-	return nil, nil
-}
-func (n *noopInstanceManager) List(_ context.Context) ([]*provider.Instance, error) {
-	return nil, nil
-}
-func (n *noopInstanceManager) Delete(_ context.Context, _ string) error { return nil }
-
-// wireLoopback builds a fully wired vault.Service backed by the loopback provider.
+// wireLoopback builds a fully wired requestWiring backed by the loopback provider.
 // Templates are loaded from the standard catalog; the loopback provider handles
 // both ecdsa-p256-sha256-der and ml-dsa-65.
-func wireLoopback(t *testing.T) *vault.Service {
+func wireLoopback(t *testing.T) *requestWiring {
 	t.Helper()
 	ctx := context.Background()
 
 	// Shared template registry — loaded once, used across all ForStorage calls.
-	bootstrapStorage := &logical.InmemStorage{}
-	reg, err := template.NewVaultRegistry(ctx, bootstrapStorage)
+	bootstrapStorage := &storage.InmemStorage{}
+	reg, err := template.NewStorageRegistry(ctx, bootstrapStorage)
 	if err != nil {
-		t.Fatalf("NewVaultRegistry: %v", err)
+		t.Fatalf("NewStorageRegistry: %v", err)
 	}
-	err = coretemplate.LoadStandardCatalog(context.Background(), catalogPath(), reg)
+	err = template.LoadStandardCatalog(context.Background(), catalogPath(), reg)
 	if err != nil {
 		t.Fatalf("LoadStandardCatalog: %v", err)
 	}
@@ -93,48 +76,61 @@ func wireLoopback(t *testing.T) *vault.Service {
 		t.Fatalf("ValidateAllProviders: %v", err)
 	}
 
-	// Factory functions — each receives the per-request storage.Storage
-	// and creates the full dependency graph from it.
-	keyFactory := func(s storage.Storage) (service.KeyOrchestrator, error) {
-		return buildKeyOrchestrator(ctx, s, reg, provReg)
-	}
-	cryptoFactory := func(s storage.Storage) (service.CryptoOrchestrator, error) {
-		return buildCryptoOrchestrator(ctx, s, reg, provReg)
-	}
-	policyFactory := func(s storage.Storage) (corepolicy.Engine, error) {
-		return buildPolicyEngine(ctx, s)
-	}
-	instanceFactory := func(_ storage.Storage) (provider.InstanceManager, error) {
-		return &noopInstanceManager{}, nil
-	}
+	return &requestWiring{templates: reg, providers: provReg}
+}
 
-	svc, err := vault.NewService(
-		vault.WithKeyOrchestratorFactory(keyFactory),
-		vault.WithCryptoOrchestratorFactory(cryptoFactory),
-		vault.WithPolicyEngineFactory(policyFactory),
-		vault.WithProviderInstanceManagerFactory(instanceFactory),
-		vault.WithTemplateRegistry(reg),
-		vault.WithProviderRegistry(provReg),
-	)
+// requestWiring is the non-Vault counterpart of vault.Service. It builds the
+// orchestrators and policy engine the way the gRPC server does
+// (internal/cmd/server wireFactoriesWithStorage): the internal/storage
+// repositories over a storage.Storage, with shared template and provider
+// registries. The provider registry is injected so the tests can use the
+// loopback or software provider alone.
+type requestWiring struct {
+	templates template.Registry
+	providers provider.Registry
+}
+
+// requestScope holds one storage's orchestrators and policy engine.
+type requestScope struct {
+	keys      keysvc.Orchestrator
+	cryptoOps cryptosvc.Orchestrator
+	policy    policy.Engine
+}
+
+func (r *requestScope) Keys() keysvc.Orchestrator      { return r.keys }
+func (r *requestScope) Crypto() cryptosvc.Orchestrator { return r.cryptoOps }
+func (r *requestScope) Policy() policy.Engine          { return r.policy }
+
+// ForStorage builds a requestScope whose repositories all share store.
+func (w *requestWiring) ForStorage(ctx context.Context, store storage.Storage) (*requestScope, error) {
+	keys, err := buildKeyOrchestrator(ctx, store, w.templates, w.providers)
 	if err != nil {
-		t.Fatalf("NewService: %v", err)
+		return nil, err
 	}
-	return svc
+	cryptoOps, err := buildCryptoOrchestrator(ctx, store, w.templates, w.providers)
+	if err != nil {
+		return nil, err
+	}
+	pol, err := buildPolicyEngine(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	return &requestScope{keys: keys, cryptoOps: cryptoOps, policy: pol}, nil
 }
 
 // seedPolicy creates a policy in the request scope that allows the given
 // templates and operations, then returns the policy name.
-func seedPolicy(t *testing.T, ctx context.Context, pol corepolicy.Engine,
+func seedPolicy(t *testing.T, ctx context.Context, pol policy.Engine,
 	name string, templates []string, ops []core.Operation) string {
 	t.Helper()
 	keyOps := make([]string, len(ops))
 	for i, op := range ops {
 		keyOps[i] = string(op)
 	}
-	rules := &corepolicy.Rules{
+	rules := &policy.Rules{
 		Version:          "1",
 		AllowedTemplates: templates,
-		AllowedOperations: &corepolicy.OperationRule{
+		AllowedOperations: &policy.OperationRule{
 			KeyOperations: keyOps,
 		},
 	}
@@ -142,7 +138,7 @@ func seedPolicy(t *testing.T, ctx context.Context, pol corepolicy.Engine,
 	if err != nil {
 		t.Fatalf("marshal rules: %v", err)
 	}
-	p := corepolicy.NewPolicy(core.NewID(core.PolicyPrefix), name, rulesJSON)
+	p := policy.NewPolicy(core.NewID(core.PolicyPrefix), name, rulesJSON)
 	if _, err := pol.CreatePolicy(ctx, p); err != nil {
 		t.Fatalf("seed policy %q: %v", name, err)
 	}
@@ -162,50 +158,50 @@ func sigScopeSpec() *core.ScopeSpecification {
 
 func buildKeyOrchestrator(
 	ctx context.Context, s storage.Storage,
-	reg coretemplate.Registry, provReg provider.Registry,
-) (service.KeyOrchestrator, error) {
-	repo, err := key.NewVaultRepository(ctx, s)
+	reg template.Registry, provReg provider.Registry,
+) (keysvc.Orchestrator, error) {
+	repo, err := key.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	pol, err := corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	pol, err := policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 	if err != nil {
 		return nil, err
 	}
-	return service.NewKeyOrchestrator(repo, reg, provReg, pol)
+	return keysvc.NewOrchestrator(repo, reg, provReg, pol)
 }
 
 func buildCryptoOrchestrator(
 	ctx context.Context, s storage.Storage,
-	reg coretemplate.Registry, provReg provider.Registry,
-) (service.CryptoOrchestrator, error) {
-	repo, err := key.NewVaultRepository(ctx, s)
+	reg template.Registry, provReg provider.Registry,
+) (cryptosvc.Orchestrator, error) {
+	repo, err := key.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	pol, err := corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	pol, err := policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 	if err != nil {
 		return nil, err
 	}
-	return service.NewCryptoOrchestrator(repo, pol, provReg, reg)
+	return cryptosvc.NewOrchestrator(repo, pol, provReg, reg)
 }
 
 func buildPolicyEngine(
 	ctx context.Context, s storage.Storage,
-) (corepolicy.Engine, error) {
-	policyRepo, err := policy.NewVaultRepository(ctx, s)
+) (policy.Engine, error) {
+	policyRepo, err := policy.NewStorageRepository(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	return corepolicy.NewEnforcer(policyRepo, corepolicy.NewSimpleRulesEvaluator())
+	return policy.NewEnforcer(policyRepo, policy.NewSimpleRulesEvaluator())
 }
 
 // ============================================================================
@@ -215,7 +211,7 @@ func buildPolicyEngine(
 func TestIntegration_Loopback_CreateKey_Sign_Verify_ECDSA(t *testing.T) {
 	svc := wireLoopback(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
@@ -280,7 +276,7 @@ func TestIntegration_Loopback_CreateKey_Sign_Verify_ECDSA(t *testing.T) {
 func TestIntegration_Loopback_CreateKey_Sign_Verify_MLDSA(t *testing.T) {
 	svc := wireLoopback(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
@@ -334,7 +330,7 @@ func TestIntegration_Loopback_CreateKey_Sign_Verify_MLDSA(t *testing.T) {
 func TestIntegration_Loopback_TamperedPayload_ReturnsFalse(t *testing.T) {
 	svc := wireLoopback(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
@@ -388,7 +384,7 @@ func TestIntegration_Loopback_TamperedPayload_ReturnsFalse(t *testing.T) {
 func TestIntegration_Loopback_ScopeBased_CreateKey(t *testing.T) {
 	svc := wireLoopback(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
@@ -436,8 +432,8 @@ func TestIntegration_Loopback_MultipleKeys_IsolatedStorage(t *testing.T) {
 	ctx := context.Background()
 
 	// Each ForStorage call gets its own InmemStorage — keys are isolated.
-	store1 := &logical.InmemStorage{}
-	store2 := &logical.InmemStorage{}
+	store1 := &storage.InmemStorage{}
+	store2 := &storage.InmemStorage{}
 
 	requestScope1, err := svc.ForStorage(ctx, store1)
 	if err != nil {
@@ -488,7 +484,7 @@ func TestIntegration_Loopback_MultipleKeys_IsolatedStorage(t *testing.T) {
 func TestIntegration_Loopback_TransformKey_Sign_Verify(t *testing.T) {
 	svc := wireLoopback(t)
 	ctx := context.Background()
-	store := &logical.InmemStorage{}
+	store := &storage.InmemStorage{}
 
 	requestScope, err := svc.ForStorage(ctx, store)
 	if err != nil {
@@ -529,7 +525,7 @@ func TestIntegration_Loopback_TransformKey_Sign_Verify(t *testing.T) {
 	}
 
 	// Transform the key to ml-dsa-65 — should produce version 2.
-	transformedMeta, err := requestScope.Keys().TransformKey(ctx, service.TransformKeySpec{
+	transformedMeta, err := requestScope.Keys().TransformKey(ctx, keysvc.TransformKeySpec{
 		KeyName:            keyName,
 		TemplateID:         "ml-dsa-65",
 		ScopeSpecification: sigScopeSpec(),

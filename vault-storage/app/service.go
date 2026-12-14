@@ -1,6 +1,6 @@
 //go:build vault_plugin
 
-package vault
+package app
 
 import (
 	"context"
@@ -8,9 +8,10 @@ import (
 	"github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-core/policy"
 	"github.com/agile-crypto/citius-core/provider"
-	"github.com/agile-crypto/citius-core/service"
+	cryptosvc "github.com/agile-crypto/citius-core/service/crypto"
+	keysvc "github.com/agile-crypto/citius-core/service/key"
 	"github.com/agile-crypto/citius-core/template"
-	"github.com/agile-crypto/citius-server/internal/storage"
+	"github.com/hashicorp/vault/sdk/logical"
 )
 
 const (
@@ -67,7 +68,7 @@ func (s *Service) validate() error {
 
 // ForStorage calls all four factories with the given Storage and returns a
 // *RequestScope ready for a single request's use.
-func (s *Service) ForStorage(ctx context.Context, store storage.Storage) (*RequestScope, error) {
+func (s *Service) ForStorage(ctx context.Context, store logical.Storage) (*RequestScope, error) {
 	keys, err := s.keyOrchestratorFn(store)
 	if err != nil {
 		return nil, errors.Wrap(ctx, opForStorage, err)
@@ -97,17 +98,17 @@ func (s *Service) ForStorage(ctx context.Context, store storage.Storage) (*Reque
 // RequestScope holds the per-request instances of all core subsystems.
 // Obtain one by calling Service.ForStorage.
 type RequestScope struct {
-	keys              service.KeyOrchestrator
-	cryptoOps         service.CryptoOrchestrator
+	keys              keysvc.Orchestrator
+	cryptoOps         cryptosvc.Orchestrator
 	policy            policy.Engine
 	providerInstances provider.InstanceManager
 	templates         template.Registry
 	providers         provider.Registry
 }
 
-func (r *RequestScope) Keys() service.KeyOrchestrator { return r.keys }
+func (r *RequestScope) Keys() keysvc.Orchestrator { return r.keys }
 
-func (r *RequestScope) Crypto() service.CryptoOrchestrator { return r.cryptoOps }
+func (r *RequestScope) Crypto() cryptosvc.Orchestrator { return r.cryptoOps }
 
 func (r *RequestScope) Policy() policy.Engine { return r.policy }
 
