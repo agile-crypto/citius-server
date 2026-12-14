@@ -8,6 +8,7 @@ package policygrpc_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,13 +28,15 @@ import (
 )
 
 // mockPolicyManager stubs policy.Engine. Only the three CRUD methods exercised
-// by CreateCryptoPolicy/ReadCryptoPolicy/UpdateCryptoPolicy and AllowedTemplates
-// (ListAllowedAlgorithms) are wired; the others panic to catch accidental calls.
+// by CreateCryptoPolicy/ReadCryptoPolicy/UpdateCryptoPolicy, ListPolicies
+// (ListCryptoPolicies) and AllowedTemplates (ListAllowedAlgorithms) are wired;
+// the others panic to catch accidental calls.
 type mockPolicyManager struct {
 	createFn           func(ctx context.Context, p *policy.Policy) (*policy.Policy, error)
 	getFn              func(ctx context.Context, name string) (*policy.Policy, error)
 	updateFn           func(ctx context.Context, p *policy.Policy, expectedVersion int64) (*policy.Policy, error)
 	allowedTemplatesFn func(ctx context.Context, policyName string, scopeSpec *core.ScopeSpecification) ([]string, error)
+	listFn             func(ctx context.Context) ([]*policy.Policy, error)
 }
 
 func (m *mockPolicyManager) CreatePolicy(ctx context.Context, p *policy.Policy) (*policy.Policy, error) {
@@ -57,7 +60,10 @@ func (m *mockPolicyManager) UpdatePolicy(ctx context.Context, p *policy.Policy, 
 func (m *mockPolicyManager) DeletePolicy(_ context.Context, _ string) error {
 	panic("mockPolicyManager.DeletePolicy: not implemented")
 }
-func (m *mockPolicyManager) ListPolicies(_ context.Context) ([]*policy.Policy, error) {
+func (m *mockPolicyManager) ListPolicies(ctx context.Context) ([]*policy.Policy, error) {
+	if m.listFn != nil {
+		return m.listFn(ctx)
+	}
 	panic("mockPolicyManager.ListPolicies: not implemented")
 }
 func (m *mockPolicyManager) ValidateOperation(_ context.Context, _ string, _ core.Operation, _, _ string) error {
@@ -540,5 +546,128 @@ func TestCryptoPolicyHandler_ListAllowedAlgorithms_EngineFactoryError_MapsToStat
 	_, err := h.ListAllowedAlgorithms(context.Background(), &messagespb.ListAllowedAlgorithmsRequest{PolicyName: "tenant-a/strict"})
 	if status.Code(err) != codes.Internal {
 		t.Errorf("expected Internal, got %v", status.Code(err))
+	}
+}
+
+// listingOf returns a policy engine whose ListPolicies gives policies with
+// the given names, in that order.
+func listingOf(names ...string) *mockPolicyManager {
+	return &mockPolicyManager{
+		listFn: func(_ context.Context) ([]*policy.Policy, error) {
+			out := make([]*policy.Policy, 0, len(names))
+			for _, n := range names {
+				out = append(out, policy.NewPolicy(n, n, []byte("{}")))
+			}
+			return out, nil
+		},
+	}
+}
+
+func policyNames(resp *messagespb.ListCryptoPoliciesResponse) []string {
+	names := make([]string, 0, len(resp.GetPolicies()))
+	for _, p := range resp.GetPolicies() {
+		names = append(names, p.GetName())
+	}
+	return names
+}
+
+func TestCryptoPolicyHandler_ListCryptoPolicies_SortedAndFilteredByPrefix(t *testing.T) {
+	h := wirePolicy(t, listingOf("tenant-b/strict", "tenant-a/strict", "other", "tenant-a/legacy"))
+
+	resp, err := h.ListCryptoPolicies(context.Background(), &messagespb.ListCryptoPoliciesRequest{})
+	if err != nil {
+		t.Fatalf("ListCryptoPolicies: %v", err)
+	}
+	if got, want := policyNames(resp), []string{"other", "tenant-a/legacy", "tenant-a/strict", "tenant-b/strict"}; !slices.Equal(got, want) {
+		t.Errorf("all policies: got %v want %v", got, want)
+	}
+
+	resp, err = h.ListCryptoPolicies(context.Background(), &messagespb.ListCryptoPoliciesRequest{NamePrefix: "tenant-a/"})
+	if err != nil {
+		t.Fatalf("ListCryptoPolicies with prefix: %v", err)
+	}
+	if got, want := policyNames(resp), []string{"tenant-a/legacy", "tenant-a/strict"}; !slices.Equal(got, want) {
+		t.Errorf("prefix tenant-a/: got %v want %v", got, want)
+	}
+	if resp.GetNextPageToken() != "" {
+		t.Errorf("single page: got next_page_token %q want empty", resp.GetNextPageToken())
+	}
+}
+
+func TestCryptoPolicyHandler_ListCryptoPolicies_Paging(t *testing.T) {
+	h := wirePolicy(t, listingOf("c", "a", "b"))
+
+	var got []string
+	token := ""
+	for pages := 0; ; pages++ {
+		if pages > 3 {
+			t.Fatal("paging did not end")
+		}
+		resp, err := h.ListCryptoPolicies(context.Background(), &messagespb.ListCryptoPoliciesRequest{PageSize: 2, PageToken: token})
+		if err != nil {
+			t.Fatalf("ListCryptoPolicies page %d: %v", pages, err)
+		}
+		if n := len(resp.GetPolicies()); n > 2 {
+			t.Fatalf("page %d: %d policies, over page_size 2", pages, n)
+		}
+		got = append(got, policyNames(resp)...)
+		token = resp.GetNextPageToken()
+		if token == "" {
+			break
+		}
+	}
+	if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("pages: got %v want %v", got, want)
+	}
+}
+
+func TestCryptoPolicyHandler_ListCryptoPolicies_InvalidPaging_ReturnsInvalidArgument(t *testing.T) {
+	h := wirePolicy(t, listingOf("a"))
+
+	for _, req := range []*messagespb.ListCryptoPoliciesRequest{
+		{PageSize: -1},
+		{PageToken: "not-a-token"},
+		{PageToken: "5"},
+	} {
+		_, err := h.ListCryptoPolicies(context.Background(), req)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%v: expected InvalidArgument, got %v", req, status.Code(err))
+		}
+	}
+}
+
+func TestCryptoPolicyHandler_ListCryptoPolicies_DropsForbiddenPolicies(t *testing.T) {
+	authorize := func(ctx context.Context, op engerr.Op, name string) error {
+		if !strings.HasPrefix(name, "strict/") {
+			return engerr.New(ctx, op, engerr.CodePolicyViolation, "caller may not read policy "+name)
+		}
+		return nil
+	}
+	newPolicy := policy.EngineFactory(func(_ context.Context) (policy.Engine, error) {
+		return listingOf("lax/a", "strict/b", "strict/a", "other"), nil
+	})
+	h := wirePolicyFactory(t, newPolicy, authorize)
+
+	resp, err := h.ListCryptoPolicies(context.Background(), &messagespb.ListCryptoPoliciesRequest{})
+	if err != nil {
+		t.Fatalf("ListCryptoPolicies: %v", err)
+	}
+	if got, want := policyNames(resp), []string{"strict/a", "strict/b"}; !slices.Equal(got, want) {
+		t.Errorf("visible policies: got %v want %v", got, want)
+	}
+}
+
+func TestCryptoPolicyHandler_ListCryptoPolicies_Unauthenticated_Fails(t *testing.T) {
+	authorize := func(ctx context.Context, op engerr.Op, _ string) error {
+		return engerr.New(ctx, op, engerr.CodeUnauthenticated, "no credentials")
+	}
+	newPolicy := policy.EngineFactory(func(_ context.Context) (policy.Engine, error) {
+		return listingOf("strict/a"), nil
+	})
+	h := wirePolicyFactory(t, newPolicy, authorize)
+
+	_, err := h.ListCryptoPolicies(context.Background(), &messagespb.ListCryptoPoliciesRequest{})
+	if status.Code(err) != codes.Unauthenticated {
+		t.Errorf("expected Unauthenticated, got %v", status.Code(err))
 	}
 }

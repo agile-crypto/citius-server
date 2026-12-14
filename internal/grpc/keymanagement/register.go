@@ -1,4 +1,4 @@
-// Package keygrpc serves services.KeyManagementkeysvc.
+// Package keygrpc serves services.KeyManagementService.
 //
 // Its dependency is the key orchestrator, which by construction reaches every
 // domain port (keys, policy, providers, templates) because key creation

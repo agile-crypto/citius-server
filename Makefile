@@ -26,7 +26,6 @@
 .PHONY: help build docker-build test test-race test-vault test-cover smoke vet lint lint-go lint-proto
 .PHONY: fmt proto generate clean ci test-pkg run run-dev run-dev-tls hooks _hooks-check
 .PHONY: zitadel-up zitadel-up-server zitadel-up-dev zitadel-down zitadel-reset zitadel-reset-dev zitadel-nuke zitadel-env zitadel-login zitadel-login-all zitadel-smoke test-integration-auth-e2e test-integration-auth-human-e2e test-integration-auth-e2e-macos-podman
-.PHONY: proto-update-api
 
 # Default goal: print help when `make` is run with no arguments.
 .DEFAULT_GOAL := help
@@ -216,19 +215,6 @@ proto: ## Generate Go code from proto definitions (buf generate)
 	cd proto && buf generate --path server
 	@echo "Proto generation complete"
 
-# ---------------------------------------------------------------------------
-# Proto code generation
-# ---------------------------------------------------------------------------
-
-API_REPO_URL := git@github.ibm.com:citius/api.git
-PROTO_PACKAGES := messages,services,types
-PROTO_FOLDER := proto
-TMP_DIR_PROTO := tmp_proto
-BRANCH := dev/policy-content-listing
-
-API_MODULE := github.com/agile-crypto/citius-api-go
-proto-update-api: ## Update the API proto definitions to match the latest version of the API specification (as defined by the main branch of the API repo)
-	@bash scripts/update_api_proto.sh "$(API_REPO_URL)" "$(BRANCH)" "$(API_MODULE)" "$(PROTO_PACKAGES)" "$(PROTO_FOLDER)" "$(TMP_DIR_PROTO)"
 # ---------------------------------------------------------------------------
 # Go generate
 # ---------------------------------------------------------------------------
