@@ -9,6 +9,7 @@ import (
 	engerr "github.com/agile-crypto/citius-core/errors"
 	"github.com/agile-crypto/citius-core/policy"
 	grpcstatus "github.com/agile-crypto/citius-server/internal/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // CryptoPolicyHandler serves services.CryptoPolicyService — CRUD over crypto
@@ -94,8 +95,8 @@ func (h *CryptoPolicyHandler) ReadCryptoPolicy(ctx context.Context, req *message
 		PolicyDocument: string(p.RulesJSON()),
 		Format:         policyFormatJSON,
 		Version:        p.Version(),
-		CreatedAt:      p.CreateTime(),
-		UpdatedAt:      p.UpdateTime(),
+		CreatedAt:      proto.CloneOf(p.CreateTime().GetTimestamp()),
+		UpdatedAt:      proto.CloneOf(p.UpdateTime().GetTimestamp()),
 	}, nil
 }
 

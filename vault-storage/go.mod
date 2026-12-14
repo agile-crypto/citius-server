@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/agile-crypto/citius-api-go v0.3.1-0.20261119075559-7959ff73baa4
-	github.com/agile-crypto/citius-core v0.4.3-0.20261118114425-53ad1882e74d
+	github.com/agile-crypto/citius-core v0.4.3-0.20261211185203-9faced2796c5
 	github.com/hashicorp/vault/sdk v0.25.1
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/protobuf v1.36.12
@@ -48,6 +48,7 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
 	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/joshlf/go-acl v0.0.0-20200411065538-eae00ae38531 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
 	github.com/mitchellh/copystructure v1.2.0 // indirect

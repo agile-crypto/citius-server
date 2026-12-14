@@ -6,7 +6,7 @@
 # generation targets. Currently, `cd proto && buf generate` uses
 # proto/buf.gen.yaml which outputs to gen/go/.
 #
-# Storage protos: proto/server/store/ → gen/go/server/store/
+# Storage protos live in citius-core (store/v1, timestamp/v1).
 # Provider protos: proto/server/provider/ → gen/go/server/provider/
 
 version: v1
