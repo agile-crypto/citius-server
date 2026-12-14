@@ -7,6 +7,7 @@ cel.dev/cel-go v0.32.0/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
 cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
 cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
 github.com/agile-crypto/citius-api-go v0.3.1-0.20261119075559-7959ff73baa4 h1:q41j93SqMYOLHxmTrJqh82NCPEIfujS3f5Uk/d60gdo=
+github.com/agile-crypto/citius-api-go v0.3.1-0.20261119075559-7959ff73baa4/go.mod h1:UUaDGLdugqzqYquu/QC/H4VI/nZg3R/z8i/ToQte/r8=
 github.com/agile-crypto/citius-core v0.4.3-0.20261211185203-9faced2796c5 h1:eXxturz5S2hsJdYayac8bl+0swTk+ud2gHqQE+mdSAY=
 github.com/agile-crypto/citius-core v0.4.3-0.20261211185203-9faced2796c5/go.mod h1:5Eiy6F6wnCqAWPINAHCvdPQY97pu/TQBxd5ZyZ+NlaM=
 github.com/agile-crypto/citius-provider-go v0.1.0 h1:z5xZehYBorjO9aAOtkro/EYOjUBQPc/9AFtspnuumsU=

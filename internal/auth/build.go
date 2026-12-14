@@ -51,5 +51,6 @@ func Build(cfg Config) ([]grpc.ServerOption, Closer, error) {
 		PublicMethods:                  cfg.PublicMethods,
 		AllowUnauthenticatedReflection: cfg.AllowUnauthenticatedReflection,
 		Policies:                       policyRegistry(),
+		Introspector:                   cfg.Introspector,
 	})
 }
