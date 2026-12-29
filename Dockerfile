@@ -27,6 +27,7 @@ WORKDIR /src
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config \
       libssl-dev=${OPENSSL_PKG_VERSION} \
+      g++ cmake ninja-build perl curl ca-certificates binutils \
  && rm -rf /var/lib/apt/lists/*
 
 # Copy the workspace manifests first for layer caching.
@@ -34,6 +35,16 @@ COPY go.work go.work.sum ./
 COPY go.mod go.sum ./
 COPY vault-storage/go.mod vault-storage/go.sum ./vault-storage/
 RUN go mod download all || true
+
+# internal/provider/awslc links the pinned AWS-LC v5.18.0 archive (static,
+# symbol-prefixed, so it shares the binary with OpenSSL). It is not in the Go
+# module: the module's own scripts/build-awslc.sh builds it from the pinned,
+# sha256-checked source, as `make awslc-archive` does. Nothing of it is
+# needed at run time: the archive is linked statically.
+ENV AWSLC_PREFIX=/opt/awslc-v5.18.0-default
+RUN go mod download github.com/agile-crypto/awslc-go \
+ && AWSLC_PREFIX="$AWSLC_PREFIX" sh "$(go list -m -f '{{.Dir}}' github.com/agile-crypto/awslc-go)/scripts/build-awslc.sh"
+ENV PKG_CONFIG_PATH=$AWSLC_PREFIX/lib/pkgconfig
 
 # Copy the full source and build the server binary with cgo + OpenSSL.
 COPY . .

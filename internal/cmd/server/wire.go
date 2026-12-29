@@ -21,6 +21,7 @@ import (
 	"github.com/agile-crypto/citius-core/template"
 	"github.com/agile-crypto/citius-server/internal/app"
 	"github.com/agile-crypto/citius-server/internal/grpc/authz"
+	"github.com/agile-crypto/citius-server/internal/provider/awslc"
 	"github.com/agile-crypto/citius-server/internal/provider/openssl"
 	"github.com/agile-crypto/citius-server/internal/provider/software"
 )
@@ -160,7 +161,7 @@ func buildTemplateRegistry(
 }
 
 // buildProviderRegistry creates a provider.Registry, registers the
-// software and openssl providers (plus an openssl-fips instance when
+// software, openssl and aws-lc providers (plus an openssl-fips instance when
 // fipsConfigPath is configured), and validates capabilities against the
 // template registry.
 func buildProviderRegistry(
@@ -183,6 +184,16 @@ func buildProviderRegistry(
 		return nil, engerr.Wrap(ctx, op, err)
 	}
 	if err := providerReg.Register(ctx, osslProvider); err != nil {
+		return nil, engerr.Wrap(ctx, op, err)
+	}
+	// aws-lc is registered after openssl and, like it, is fatal when it
+	// cannot be constructed (a nocgo build, or an AWS-LC at run time that
+	// is not the archive this binary was built against).
+	awslcProvider, awslcErr := awslc.New(ctx)
+	if awslcErr != nil {
+		return nil, engerr.Wrap(ctx, op, awslcErr)
+	}
+	if err := providerReg.Register(ctx, awslcProvider); err != nil {
 		return nil, engerr.Wrap(ctx, op, err)
 	}
 	registerFIPSProvider(ctx, providerReg, fipsConfigPath)
