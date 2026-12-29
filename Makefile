@@ -2,6 +2,7 @@
 #
 # Targets:
 #   ci          — CI entry point: lint + test-race + test-vault + smoke (merge gate)
+#   awslc-archive — build the pinned AWS-LC v5.18.0 archive awslc-go links (once per AWSLC_PREFIX)
 #   build       — compile all internal packages
 #   docker-build — build the local citius-server container image
 #   test        — run all tests (no race detector)
@@ -46,6 +47,7 @@ help: ## Show this help (list all available targets)
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "CONTAINER_ENGINE" "container CLI for docker-build" "$(CONTAINER_ENGINE)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_PREFIX" "OpenSSL 3.5+ install used for cgo" "$(OPENSSL_PREFIX)"
 	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "OPENSSL_LIBDIR" "OpenSSL library directory" "$(OPENSSL_LIBDIR)"
+	@printf "  \033[33m%-14s\033[0m %s (default: %s)\n" "AWSLC_PREFIX" "AWS-LC v5.18.0 archive install (make awslc-archive)" "$(AWSLC_PREFIX)"
 	@printf "  \033[33m%-14s\033[0m %s (e.g. PKG=internal/core)\n" "PKG" "package for test-pkg"
 	@printf "\n\033[1mExamples:\033[0m\n"
 	@printf "  make run ADDR=:9000\n"
@@ -87,6 +89,26 @@ OPENSSL_LIBDIR ?= $(OPENSSL_PREFIX)/lib64
 endif
 export PKG_CONFIG_PATH := $(OPENSSL_LIBDIR)/pkgconfig:$(PKG_CONFIG_PATH)
 export CGO_LDFLAGS := -Wl,-rpath,$(OPENSSL_LIBDIR) $(CGO_LDFLAGS)
+
+# ---------------------------------------------------------------------------
+# AWS-LC (required by github.com/agile-crypto/awslc-go, a cgo dependency of
+# internal/provider/awslc).
+#
+# awslc-go links a static AWS-LC archive that is not in the module: it is
+# built from the pinned source by the module's own scripts/build-awslc.sh,
+# as the module's RELEASING.md says (`make awslc-archive`). The default
+# flavour is AWS-LC v5.18.0 with every symbol prefixed, so it links next to
+# OpenSSL in one binary. Its pkg-config file (awslc-go.pc) is found through
+# PKG_CONFIG_PATH; override AWSLC_PREFIX for another install location.
+# ---------------------------------------------------------------------------
+AWSLC_MODULE := github.com/agile-crypto/awslc-go
+AWSLC_PREFIX ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/citius-server/awslc-v5.18.0-default
+export PKG_CONFIG_PATH := $(AWSLC_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)
+
+.PHONY: awslc-archive
+awslc-archive: ## Build the pinned AWS-LC v5.18.0 archive into AWSLC_PREFIX (needs curl, cmake, ninja, a C/C++ compiler, perl, go)
+	go mod download $(AWSLC_MODULE)
+	AWSLC_PREFIX="$(AWSLC_PREFIX)" sh "$$(go list -m -f '{{.Dir}}' $(AWSLC_MODULE))/scripts/build-awslc.sh"
 
 # ---------------------------------------------------------------------------
 # CI gate — MUST pass before merge
