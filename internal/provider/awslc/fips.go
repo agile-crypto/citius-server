@@ -321,8 +321,7 @@ func (p *FIPSProvider) Decrypt(ctx context.Context, req *providerpb.DecryptReque
 			return nil, errors.Wrap(ctx, op, err)
 		}
 		defer aead.Close()
-		in := make([]byte, 0, len(req.GetCiphertext())+len(nonce))
-		in = append(append(in, req.GetCiphertext()...), nonce...)
+		in := append(append([]byte(nil), req.GetCiphertext()...), nonce...)
 		plaintext, err := aead.Open(nil, nil, in, req.GetAeadParams().GetAad())
 		if err != nil {
 			return nil, errors.New(ctx, op, errors.CodeInvalidArgument, "AES-GCM authentication failed")
