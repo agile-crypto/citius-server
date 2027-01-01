@@ -4,15 +4,19 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "epic/**"]
 
 jobs:
   ci:
-    name: ci          
+    name: ci
     runs-on: ubuntu-latest
 
     env:
       OPENSSL_PREFIX: /opt/openssl3.5.2
+      # internal/provider/awslc links the pinned AWS-LC v5.18.0 archive
+      # (static, symbol-prefixed) that awslc-go's own scripts/build-awslc.sh
+      # builds; the Makefile puts its pkg-config directory on PKG_CONFIG_PATH.
+      AWSLC_PREFIX: /opt/awslc-v5.18.0-default
 
     steps:
       - uses: actions/checkout@v6
@@ -48,6 +52,30 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The AWS-LC archive depends only on the awslc-go version go.mod pins
+      # (its AWSLC_VERSION names the AWS-LC release), so the cache is keyed on
+      # that version.
+      - name: AWS-LC archive cache key
+        id: awslc-version
+        run: echo "version=$(go list -m -f '{{.Version}}' github.com/agile-crypto/awslc-go)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache AWS-LC v5.18.0 archive
+        id: awslc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.AWSLC_PREFIX }}
+          key: awslc-v5.18.0-default-${{ runner.os }}-awslc-go-${{ steps.awslc-version.outputs.version }}-v1
+
+      - name: Build AWS-LC v5.18.0 archive
+        if: steps.awslc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+          sudo mkdir -p "$AWSLC_PREFIX"
+          sudo chown "$(id -u):$(id -g)" "$AWSLC_PREFIX"
+          make awslc-archive
+
       - name: Install buf
         uses: bufbuild/buf-action@v1
         with:
@@ -69,3 +97,61 @@ jobs:
 
       - name: Run CI gate
         run: make ci
+
+  # The aws-lc-fips provider's FIPS test build: the AWS-LC FIPS 4.0.0 module
+  # (certificate #5596), built by awslc-go's own script as its Security Policy
+  # section 11.1 says, and make ci-fips over the packages whose FIPS test
+  # binaries link no ossl-go (TestFIPSTestBuildHasNoOsslGo). The module is
+  # unprefixed and cannot share a binary with ossl-go, so this job needs no
+  # OpenSSL; make ci-fips uses its own GOCACHE.
+  ci-fips:
+    name: ci-fips
+    runs-on: ubuntu-latest
+
+    env:
+      AWSLC_FIPS_PREFIX: /opt/awslc-fips-1276fc7d
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: AWS-LC FIPS archive cache key
+        id: awslc-version
+        run: echo "version=$(go list -m -f '{{.Version}}' github.com/agile-crypto/awslc-go)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache AWS-LC FIPS 4.0.0 archive
+        id: awslc-fips-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.AWSLC_FIPS_PREFIX }}
+          key: awslc-fips-1276fc7d-${{ runner.os }}-awslc-go-${{ steps.awslc-version.outputs.version }}-v1
+
+      - name: Build AWS-LC FIPS 4.0.0 archive
+        if: steps.awslc-fips-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake
+          sudo mkdir -p "$AWSLC_FIPS_PREFIX"
+          sudo chown "$(id -u):$(id -g)" "$AWSLC_FIPS_PREFIX"
+          make awslc-fips-archive
+
+      - name: Run FIPS test build
+        run: make ci-fips
+
+  # The image build (make docker-build) on every PR head: the Dockerfile's
+  # build stage builds the same AWS-LC v5.18.0 archive with awslc-go's script.
+  docker-build:
+    name: docker-build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the image
+        run: make docker-build
