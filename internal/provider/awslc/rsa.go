@@ -57,8 +57,13 @@ func generateRSAKeyForTemplate(ctx context.Context, libctx *awslc.Context, detai
 // checkRSAKeySize cross-checks a parsed key's actual modulus size against
 // the size AlgorithmDetails declares — the RSA analogue of ecdsa.go's
 // checkCurveMatches, catching a stored key that has drifted from its
-// declaration.
+// declaration. It checks the key's family first, as checkCurveMatches does:
+// a PKCS#8 key of another family can report a size an RSA request may
+// declare (awslc-go reports an ML-DSA-44 key as 10496 bits).
 func checkRSAKeySize(ctx context.Context, op errors.Op, key *awslc.Key, declaredBits uint32) error {
+	if err := checkKeyType(ctx, op, key, awslc.RSA); err != nil {
+		return err
+	}
 	_, actual, err := keyInfo(ctx, op, key)
 	if err != nil {
 		return err
