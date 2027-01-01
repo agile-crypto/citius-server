@@ -1,0 +1,38 @@
+[
+  {
+    "template": "aes-128-gcm-128-96",
+    "key_bits": 128,
+    "key": "bc884b53cfa35ea49d307d2c03f50a27",
+    "plaintext": "6177732d6c632d66697073204145532d3132382d47434d20766563746f72",
+    "aad": "6161642d313238",
+    "ciphertext": "b1f9ccb1edfb4102b8803e7935ee89f6562b7010fc8bdede6f9409fbe949af6196160df60d4401865b14a9a6a05f",
+    "nonce": "55335018e14188797ec478e8"
+  },
+  {
+    "template": "aes-128-gcm-128-96",
+    "key_bits": 128,
+    "key": "1f61a237844dbfe8734026d695e2249d",
+    "plaintext": "78",
+    "aad": "",
+    "ciphertext": "35335d70c0b83c1cb7d43a6f85d8193f62",
+    "nonce": "c6adb1b6021c1076ac5ffce9"
+  },
+  {
+    "template": "aes-256-gcm-128-96",
+    "key_bits": 256,
+    "key": "4dcb5b0b50963c154952e87c561a6b10f5246d38c3b6f7c1a5a1510974e0b48c",
+    "plaintext": "6177732d6c632d66697073204145532d3235362d47434d20766563746f72",
+    "aad": "6161642d323536",
+    "ciphertext": "65901f33344d471331a697cfddc7006e5a9c470f83042279d30629487f43c73d7946128b896555d74be08eb84e3c",
+    "nonce": "899f3dc0efb455585c093cb6"
+  },
+  {
+    "template": "aes-256-gcm-128-96",
+    "key_bits": 256,
+    "key": "d8dee1352941e81ec533eba7e8348c0449262a5093a0c6ae16b015d1bc647c0e",
+    "plaintext": "6e6f206164646974696f6e616c2064617461",
+    "aad": "",
+    "ciphertext": "cb9f7de21c364b5f0dfce42cd1929f87083840aee0a8e79e15f6bfc6dc92f162925e",
+    "nonce": "33c5e05b74670ef41b804f31"
+  }
+]

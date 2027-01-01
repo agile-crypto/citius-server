@@ -87,7 +87,7 @@ func TestBuildProviderRegistry_registersBothProviders(t *testing.T) {
 	}
 	sort.Strings(names)
 
-	want := []string{"openssl", "software"}
+	want := []string{"aws-lc", "openssl", "software"}
 	if len(names) != len(want) {
 		t.Fatalf("registered providers: got %v want %v", names, want)
 	}
@@ -124,7 +124,7 @@ func TestBuildProviderRegistry_FIPSConfigured_registersThirdProvider(t *testing.
 		names = append(names, p.Name())
 	}
 	sort.Strings(names)
-	want := []string{"openssl", "openssl-fips", "software"}
+	want := []string{"aws-lc", "openssl", "openssl-fips", "software"}
 	if len(names) != len(want) {
 		t.Fatalf("registered providers: got %v want %v", names, want)
 	}
@@ -228,7 +228,7 @@ func TestBuildProviderRegistry_FIPSConstructionFails_isNonFatal(t *testing.T) {
 	}
 	sort.Strings(names)
 
-	want := []string{"openssl", "software"}
+	want := []string{"aws-lc", "openssl", "software"}
 	if len(names) != len(want) {
 		t.Fatalf("registered providers: got %v want %v (FIPS registration should have been skipped, not fatal)", names, want)
 	}
