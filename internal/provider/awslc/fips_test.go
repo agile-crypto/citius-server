@@ -5,9 +5,12 @@ package awslc
 import (
 	"bytes"
 	"context"
+	"math/rand"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/quick"
 
 	"github.com/agile-crypto/awslc-go/awslc"
 	"google.golang.org/protobuf/proto"
@@ -343,5 +346,70 @@ func TestAwsLcFipsProviderInfo(t *testing.T) {
 	}
 	if info.GetDefaultImplementation().GetFips_140() == nil {
 		t.Error("default_implementation carries no fips_140")
+	}
+}
+
+// TestAwsLcFipsGCMProperty: for generated plaintexts and AADs (each 0 to
+// 1 KiB), aws-lc-fips's AES-GCM output carries a 12-byte nonce and a 16-byte
+// tag length in its AeadOutput, software (an independent implementation on
+// Go's crypto/cipher) decrypts it with that metadata, aws-lc-fips decrypts
+// software's output, and a changed AAD fails.
+func TestAwsLcFipsGCMProperty(t *testing.T) {
+	ctx := context.Background()
+	p := newFIPS(t)
+	sw := software.New()
+	algo := gcmAlgorithm(256, 96)
+	gen, err := p.GenerateKey(ctx, &providerpb.GenerateKeyRequest{Algorithm: algo})
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	key := gen.GetKeyMaterial()
+	aeadEnc := func(aad []byte) *providerpb.EncryptRequest_AeadParams {
+		return &providerpb.EncryptRequest_AeadParams{AeadParams: &types.AeadEncryptParams{Aad: aad}}
+	}
+	aeadDec := func(aad []byte) *providerpb.DecryptRequest_AeadParams {
+		return &providerpb.DecryptRequest_AeadParams{AeadParams: &types.AeadEncryptParams{Aad: aad}}
+	}
+	property := func(plaintext, aad []byte) bool {
+		enc, err := p.Encrypt(ctx, &providerpb.EncryptRequest{KeyMaterial: key, Plaintext: plaintext, Algorithm: algo, ScopeParams: aeadEnc(aad)})
+		if err != nil {
+			t.Logf("Encrypt: %v", err)
+			return false
+		}
+		out := enc.GetOutput().GetAeadOutput()
+		if len(out.GetNonce()) != 12 || out.GetTagLengthBytes() != 16 || len(enc.GetCiphertext()) != len(plaintext)+16 {
+			t.Logf("AeadOutput %v, ciphertext %d bytes for %d plaintext bytes", out, len(enc.GetCiphertext()), len(plaintext))
+			return false
+		}
+		dec, err := sw.Decrypt(ctx, &providerpb.DecryptRequest{KeyMaterial: key, Ciphertext: enc.GetCiphertext(), Algorithm: algo, Output: enc.GetOutput(), ScopeParams: aeadDec(aad)})
+		if err != nil || !bytes.Equal(dec.GetPlaintext(), plaintext) {
+			t.Logf("software Decrypt of aws-lc-fips output: %v", err)
+			return false
+		}
+		swEnc, err := sw.Encrypt(ctx, &providerpb.EncryptRequest{KeyMaterial: key, Plaintext: plaintext, Algorithm: algo, ScopeParams: aeadEnc(aad)})
+		if err != nil {
+			t.Logf("software Encrypt: %v", err)
+			return false
+		}
+		back, err := p.Decrypt(ctx, &providerpb.DecryptRequest{KeyMaterial: key, Ciphertext: swEnc.GetCiphertext(), Algorithm: algo, Output: swEnc.GetOutput(), ScopeParams: aeadDec(aad)})
+		if err != nil || !bytes.Equal(back.GetPlaintext(), plaintext) {
+			t.Logf("aws-lc-fips Decrypt of software output: %v", err)
+			return false
+		}
+		if _, err := p.Decrypt(ctx, &providerpb.DecryptRequest{KeyMaterial: key, Ciphertext: enc.GetCiphertext(), Algorithm: algo, Output: enc.GetOutput(), ScopeParams: aeadDec(append(bytes.Clone(aad), 1))}); err == nil {
+			t.Log("aws-lc-fips Decrypt accepted a changed AAD")
+			return false
+		}
+		return true
+	}
+	cfg := &quick.Config{MaxCount: 200, Rand: rand.New(rand.NewSource(36)), Values: func(v []reflect.Value, r *rand.Rand) {
+		for i := range v {
+			b := make([]byte, r.Intn(1025))
+			r.Read(b)
+			v[i] = reflect.ValueOf(b)
+		}
+	}}
+	if err := quick.Check(property, cfg); err != nil {
+		t.Error(err)
 	}
 }
