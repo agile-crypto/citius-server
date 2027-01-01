@@ -3,6 +3,8 @@
 # Targets:
 #   ci          — CI entry point: lint + test-race + test-vault + smoke (merge gate)
 #   awslc-archive — build the pinned AWS-LC v5.18.0 archive awslc-go links (once per AWSLC_PREFIX)
+#   awslc-fips-archive — build the pinned AWS-LC FIPS 4.0.0 archive (once per AWSLC_FIPS_PREFIX)
+#   ci-fips     — FIPS test build of the aws-lc-fips provider (vet + race tests, -tags awslc_fips)
 #   build       — compile all internal packages
 #   docker-build — build the local citius-server container image
 #   test        — run all tests (no race detector)
@@ -109,6 +111,32 @@ export PKG_CONFIG_PATH := $(AWSLC_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)
 awslc-archive: ## Build the pinned AWS-LC v5.18.0 archive into AWSLC_PREFIX (needs curl, cmake, ninja, a C/C++ compiler, perl, go)
 	go mod download $(AWSLC_MODULE)
 	AWSLC_PREFIX="$(AWSLC_PREFIX)" sh "$$(go list -m -f '{{.Dir}}' $(AWSLC_MODULE))/scripts/build-awslc.sh"
+
+# ---------------------------------------------------------------------------
+# AWS-LC FIPS test build (the aws-lc-fips provider, build tag awslc_fips).
+#
+# The FIPS flavour links the AWS-LC FIPS 4.0.0 module (certificate #5596),
+# built by the module's own script as its Security Policy section 11.1 says
+# (`make awslc-fips-archive`). It is unprefixed, so it cannot share a binary
+# with ossl-go: ci-fips tests only FIPS_PKGS, whose FIPS test binaries link no
+# ossl-go (TestFIPSTestBuildHasNoOsslGo). The archive has its own prefix, and
+# ci-fips its own GOCACHE, because Go's cgo cache keys an object on its
+# include path, not on the headers in it. Its awslc-go.pc goes first on
+# PKG_CONFIG_PATH, ahead of the default flavour's.
+# ---------------------------------------------------------------------------
+AWSLC_FIPS_PREFIX ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/citius-server/awslc-fips-1276fc7d
+AWSLC_FIPS_GOCACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/citius-server/gocache-fips
+FIPS_PKGS := ./internal/provider/awslc/... ./internal/provider
+FIPS_ENV := PKG_CONFIG_PATH="$(AWSLC_FIPS_PREFIX)/lib/pkgconfig" GOCACHE="$(AWSLC_FIPS_GOCACHE)"
+
+.PHONY: awslc-fips-archive ci-fips
+awslc-fips-archive: ## Build the pinned AWS-LC FIPS 4.0.0 archive into AWSLC_FIPS_PREFIX (needs curl, cmake, make, a C/C++ compiler, perl, go)
+	go mod download $(AWSLC_MODULE)
+	AWSLC_FLAVOUR=fips AWSLC_PREFIX="$(AWSLC_FIPS_PREFIX)" sh "$$(go list -m -f '{{.Dir}}' $(AWSLC_MODULE))/scripts/build-awslc.sh"
+
+ci-fips: ## FIPS test build: go vet and race tests of FIPS_PKGS with -tags awslc_fips against the FIPS archive
+	$(FIPS_ENV) go vet -tags awslc_fips $(FIPS_PKGS)
+	$(FIPS_ENV) go test -race -count=1 -tags awslc_fips $(FIPS_PKGS)
 
 # ---------------------------------------------------------------------------
 # CI gate — MUST pass before merge
